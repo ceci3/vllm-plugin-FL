@@ -373,9 +373,7 @@ def test_parent_registration_keeps_other_vendor_allocator_unchanged(
     original = vars(torch.accelerator).copy()
     result = namespace["register"]()
     namespace["_install_metax_compat"].assert_called_once_with()
-    assert result == (
-        None if vendor == "nvidia" else "vllm_fl.platform.PlatformFL"
-    )
+    assert result == "vllm_fl.platform.PlatformFL"
     assert vars(torch.accelerator) == original
     musa.empty_cache.assert_not_called()
     assert kunlunxin._patch_xpu_get_device.call_count == (vendor == "kunlunxin")

@@ -10,21 +10,18 @@ from vllm_fl.hardware import detect_vendor
 
 
 class TestPlatformRegistration(unittest.TestCase):
-    def test_cuda_discovery_without_flag_gems(self):
+    def test_cuda_uses_shared_entry_without_empty_wheel_stubs(self):
         with (
-            patch.dict(os.environ, GEMS_VENDOR=""),
-            patch("vllm_fl.utils.DeviceInfo",
-                  side_effect=ModuleNotFoundError(name="flag_gems")),
-            patch("vllm.platforms.cuda_platform_plugin", return_value="cuda"),
+            patch.dict(os.environ),
+            patch("vllm_fl.hardware.detect_vendor", return_value="nvidia"),
             patch.object(vllm_fl, "_arm_cpu_platform", return_value=None),
+            patch.object(vllm_fl, "_patch_custom_ops") as stubs,
         ):
-            os.environ.pop("VLLM_WORKER_MULTIPROC_METHOD", None)
-            self.assertIsNone(vllm_fl.register())
-            self.assertNotIn("VLLM_WORKER_MULTIPROC_METHOD", os.environ)
+            self.assertEqual(vllm_fl.register(), "vllm_fl.platform.PlatformFL")
+            stubs.assert_not_called()
 
-    def test_explicit_target_cannot_fall_back_to_cuda(self):
+    def test_missing_gems_is_not_silently_treated_as_cuda(self):
         with (
-            patch.dict(os.environ, GEMS_VENDOR="thead"),
             patch("vllm_fl.utils.DeviceInfo",
                   side_effect=ModuleNotFoundError(name="flag_gems")),
             self.assertRaises(ModuleNotFoundError),
@@ -34,7 +31,6 @@ class TestPlatformRegistration(unittest.TestCase):
     def test_model_scope(self):
         with (
             patch("vllm.platforms.current_platform") as platform,
-            patch("vllm_fl.hardware.has_flag_gems", return_value=False),
             patch.object(vllm_fl, "_register_qwen4_exp") as register,
             patch.object(vllm_fl, "_register_flagcx_connector") as connector,
             patch("vllm_fl.patches.minicpmo_audio.patch_minicpmo_audio_budget"),

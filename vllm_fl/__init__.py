@@ -246,7 +246,7 @@ def _install_kunlunxin_fla_alias() -> None:
 
 
 def register():
-    """Leave native CUDA selection to vLLM. Adapt the empty wheels here."""
+    """Register the same FL platform on CUDA and other accelerators."""
     _init_vendor_device()
 
     # PlatformFL is accelerator-shaped. For the standard FlagGems ARM target,
@@ -259,12 +259,9 @@ def register():
     from vllm_fl.hardware import detect_vendor
 
     vendor_name = detect_vendor()
-    if vendor_name == "nvidia":
-        # The general plugin still registers FL models and operators.
-        return None
-
-    _patch_custom_ops(vendor_name)
-    _patch_flash_attn_import()
+    if vendor_name != "nvidia":
+        _patch_custom_ops(vendor_name)
+        _patch_flash_attn_import()
 
     # Note: FlagCX connector registration is deferred to register_model()
     # to avoid circular imports during VllmConfig.__post_init__ in spawned
@@ -392,10 +389,11 @@ def register_model():
 
     _register_flagcx_connector()
 
-    from vllm_fl.hardware import has_flag_gems, platform_vendor
+    from vllm_fl.hardware import platform_vendor
 
     vendor_name = platform_vendor(current_platform)
-    if vendor_name != "nvidia" or has_flag_gems():
+    # CUDA uses the upstream MoE router and quantization kernels.
+    if vendor_name != "nvidia":
         register_quant_linear()
         register_router()
 

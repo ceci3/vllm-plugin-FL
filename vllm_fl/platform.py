@@ -83,9 +83,18 @@ dist_backend_dict = {
 }
 
 
-class PlatformFL(Platform):
-    _enum = PlatformEnum.OOT
-    device_info = DeviceInfo()
+# Import CUDA only on NVIDIA. Empty wheels lack its compiled extensions.
+_device_info = DeviceInfo()
+_vendor = _device_info.vendor_name or _env_vendor_name()
+if _vendor == "nvidia":
+    from vllm.platforms.cuda import CudaPlatform as _PlatformBase
+else:
+    _PlatformBase = Platform
+
+
+class PlatformFL(_PlatformBase):
+    _enum = PlatformEnum.CUDA if _vendor == "nvidia" else PlatformEnum.OOT
+    device_info = _device_info
     # The runtime probe (FlagGems DeviceDetector) reports nothing on some
     # runtimes, e.g. CI containers where vendor detection is not wired up.
     # GEMS_VENDOR is the vendor override FlagGems itself honours, so consult it
@@ -93,7 +102,7 @@ class PlatformFL(Platform):
     # class body is evaluated, which aborts the module import and makes vLLM
     # silently fall back to UnspecifiedPlatform (device_type "", no
     # vendor_name) instead of ever using this plugin.
-    vendor_name = device_info.vendor_name or _env_vendor_name()
+    vendor_name = _vendor
     # QSA on T-Head uses its own cache layout and request metadata.
     qwen4_qsa_cls = (
         "vllm_fl.models.qwen4_exp.thead_qsa.Qwen4ExpQSAAttention"
@@ -138,9 +147,11 @@ class PlatformFL(Platform):
     ray_noset_device_env_vars: list[str] = [
         "RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES",
     ]
+    # CUDA uses the torch process group for rendezvous and FlagCX's C API
+    # for device collectives. No torch FlagCX extension is required.
     dist_backend: str = (
         "flagcx"
-        if "FLAGCX_PATH" in os.environ
+        if os.getenv("FLAGCX_PATH") and vendor_name != "nvidia"
         else dist_backend_dict.get(device_name, "nccl")
     )
     # Dispatched per vendor via VENDOR_DEVICE_MAP so a logical device ID can be
@@ -364,6 +375,16 @@ class PlatformFL(Platform):
 
     @classmethod
     def check_and_update_config(cls, vllm_config: "VllmConfig") -> None:
+        if cls.vendor_name == "nvidia":
+            parallel = vllm_config.parallel_config
+            auto_worker = parallel.worker_cls == "auto"
+            super().check_and_update_config(vllm_config)
+            if auto_worker:
+                parallel.worker_cls = "vllm_fl.worker.nvidia_worker.NvidiaWorkerFL"
+            if os.getenv("FLAGCX_PATH"):
+                parallel.disable_custom_all_reduce = True
+                vllm_config.compilation_config.pass_config.fuse_allreduce_rms = False
+            return
         if cls.device_type == "gcu":
             if vllm_config.use_v2_model_runner:
                 raise ValueError(
@@ -730,6 +751,10 @@ class PlatformFL(Platform):
         num_heads: int | None = None,
     ) -> str:
         """Get the attention backend class path using the dispatch mechanism."""
+        if cls.vendor_name == "nvidia":
+            return super().get_attn_backend_cls(
+                selected_backend, attn_selector_config, num_heads
+            )
         from vllm_fl.dispatch import call_op
 
         use_mla = attn_selector_config.use_mla
@@ -873,6 +898,10 @@ class PlatformFL(Platform):
 
     @classmethod
     def get_device_communicator_cls(cls) -> str:
+        if cls.vendor_name == "nvidia":
+            if not os.getenv("FLAGCX_PATH"):
+                return super().get_device_communicator_cls()
+            return "vllm_fl.distributed.cuda_flagcx_communicator.CudaFlagcxCommunicatorFL"
         if cls.dist_backend == "flagcx":
             if cls.device_type == "cuda" and cls.vendor_name == "iluvatar":
                 return (
@@ -889,6 +918,8 @@ class PlatformFL(Platform):
 
     @classmethod
     def get_static_graph_wrapper_cls(cls) -> str:
+        if cls.vendor_name == "nvidia":
+            return super().get_static_graph_wrapper_cls()
         if cls.device_type == "musa":
             return "vllm_fl.dispatch.backends.vendor.musa.graph.MUSAGraphWrapper"
         if getattr(cls, "vendor_name", None) == "amd":
@@ -973,6 +1004,8 @@ class PlatformFL(Platform):
 
     @classmethod
     def use_custom_allreduce(cls) -> bool:
+        if cls.vendor_name == "nvidia":
+            return not os.getenv("FLAGCX_PATH") and super().use_custom_allreduce()
         # AMD (ROCm) uses RCCL for collectives; vLLM's custom all-reduce assumes
         # NVIDIA NVLink topology and is not validated on RDNA3, so disable it
         # like hygon and let RCCL handle the reduction.

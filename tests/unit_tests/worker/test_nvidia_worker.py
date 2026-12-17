@@ -11,18 +11,32 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_nvidia_uses_upstream_cuda_platform():
+def test_nvidia_uses_fl_platform_with_cuda_base():
     from vllm.platforms import current_platform
     from vllm.platforms.cuda import CudaPlatform
 
     from vllm_fl.dispatch.backends.vendor.cuda.cuda import CudaBackend
     from vllm_fl.dispatch.config.utils import get_platform_name
 
-    assert type(current_platform) is CudaPlatform
+    from vllm_fl.platform import PlatformFL
+
+    assert type(current_platform) is PlatformFL
+    assert isinstance(current_platform, CudaPlatform)
     assert current_platform.is_cuda()
     assert not current_platform.is_out_of_tree()
     assert get_platform_name() == "nvidia"
     assert CudaBackend().is_available()
+
+
+def test_flagcx_routes_collectives_through_fl(monkeypatch):
+    from vllm.platforms import current_platform
+
+    monkeypatch.setenv("FLAGCX_PATH", "/workspace/FlagCX")
+    assert current_platform.dist_backend == "nccl"
+    assert not current_platform.use_custom_allreduce()
+    assert current_platform.get_device_communicator_cls().endswith(
+        ".CudaFlagcxCommunicatorFL"
+    )
 
 
 def test_nvidia_worker_delegates_to_target_version_gpu_worker():

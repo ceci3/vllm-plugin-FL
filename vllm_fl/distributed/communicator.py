@@ -55,8 +55,8 @@ class CommunicatorFL(DeviceCommunicatorBase):
                 from vllm.platforms import current_platform
 
                 vendor = getattr(current_platform, "vendor_name", None)
-                if self.device.type == "npu" or vendor == "amd":
-                    device_name = "AMD" if vendor == "amd" else "NPU"
+                if self.device.type == "npu" or vendor in ("amd", "nvidia"):
+                    device_name = "NPU" if self.device.type == "npu" else vendor.upper()
                     raise RuntimeError(
                         f"FlagCX requested on {device_name} but failed to initialize"
                     ) from self.pyflagcx_comm.init_error

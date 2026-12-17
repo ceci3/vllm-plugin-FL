@@ -13,12 +13,15 @@ logger = init_logger(__name__)
 
 def _initialize_fl_runtime(rank: int) -> None:
     """Install FL dispatch hooks before model/operator construction."""
-    from vllm_fl.ops.custom_ops import register_oot_ops
+    from vllm.platforms import current_platform
 
-    # CustomOp caches its selected forward method in __init__, so the
-    # multimodal attention patch must run before model construction.
-    patch_mm_encoder_attention()
-    register_oot_ops()
+    # CUDA keeps vLLM's in-tree layers. FlagGems and the FL model ops still
+    # run on CUDA without importing the empty-wheel MoE patches.
+    if not current_platform.is_cuda():
+        from vllm_fl.ops.custom_ops import register_oot_ops
+
+        patch_mm_encoder_attention()
+        register_oot_ops()
 
     if not fl_envs.USE_FLAGGEMS:
         return
@@ -26,6 +29,17 @@ def _initialize_fl_runtime(rank: int) -> None:
     import flag_gems
 
     whitelist, blacklist = get_flag_gems_whitelist_blacklist()
+    if current_platform.is_cuda() and not whitelist:
+        import triton
+
+        # With Triton 3.8 the pinned FlagGems pointwise generator accesses
+        # block_ptr.type.element_ty, which no longer exists. Scope ATen
+        # replacement to tested ops. Explicit FL component kernels stay active.
+        if triton.__version__.startswith("3.8."):
+            safe_ops = ("embedding", "ones", "zeros", "cat")
+            whitelist = [op for op in safe_ops if op not in (blacklist or ())]
+            if not whitelist:
+                return
     should_record = rank == 0
     common = {
         "record": should_record,
@@ -37,7 +51,6 @@ def _initialize_fl_runtime(rank: int) -> None:
         flag_gems.only_enable(include=whitelist, **common)
     elif blacklist:
         logger.info("[FlagGems] Disable the following ops: %s", blacklist)
-        from vllm.platforms import current_platform
 
         if getattr(current_platform, "vendor_name", None) == "amd":
             # enable(unused=...) does not actually exclude every operator in

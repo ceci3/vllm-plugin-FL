@@ -1,32 +1,41 @@
-# Qwen4Exp through the FL plugin on native CUDA
+# Qwen4Exp on H100 through PlatformFL
 
-For vLLM 0.35.0 the FL platform hook returns `None` on NVIDIA. vLLM selects
-its own CUDA platform and worker. The general plugin still registers FL models.
-Dispatch uses vLLM's CUDA identity to load the NVIDIA operator policy. Other
-accelerators using empty wheels keep the shared FL platform.
+The vLLM platform plugin selects `PlatformFL` on NVIDIA and other accelerators.
+On NVIDIA it inherits vLLM's CudaPlatform and keeps the CUDA enum, native
+attention selection and graph wrapper. The default NvidiaWorkerFL initializes
+FL dispatch and FlagGems on top of the upstream GPU worker.
 
-On CUDA, FL no longer switches the worker, communicator or attention backend
-automatically. `FLAGCX_PATH` and `VLLM_FL_USE_FLAGGEMS_ATTN` do not override
-those native platform choices. The optional FL worker remains available via
-`--worker-cls vllm_fl.worker.nvidia_worker.NvidiaWorkerFL` with its dependencies.
+## Tested environment
 
-From the FL checkout inside the container with vLLM 0.35.0 installed, use a
-separate environment for the plugin entry points. This assumes setuptools,
-setuptools-scm and torch are already available, and uses an SCM fallback for
-source archives.
+The H100 prototype uses vLLM 0.35.0, Torch 2.14 CUDA 13.0 and upstream
+Triton 3.8.0. The following source checkouts are installed in the test
+environment under /workspace.
+
+* FlagGems at `6fe7709e7717`
+* FlagGems-vllm at `80a8e9716abe`
+* FlagCX at `c93438decaba`, built with `make -j10 USE_NVIDIA=1 CCL_HOME=/workspace/nccl`
+  against the installed NCCL headers and library.
+
+From the plugin checkout in the prepared container, run
 
 ```bash
-python3 -m venv --without-pip --system-site-packages /workspace/fl-env
-python3 -m pip --python /workspace/fl-env/bin/python install modelscope==1.35.3
-SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0+refactor python3 -m pip \
-    --python /workspace/fl-env/bin/python install --no-build-isolation --no-deps -e .
 source /workspace/fl-env/bin/activate
-python -m unittest discover -s tests/architecture -v
-python -m pytest --noconftest -o addopts='' -q tests/unit_tests/models/test_qwen4_exp_*.py
+export USE_FLAGGEMS=1 VLLM_FL_PREFER=flagos FLAGCX_PATH=/workspace/FlagCX
+export LD_LIBRARY_PATH="$FLAGCX_PATH/build/lib:/usr/local/lib/python3.12/dist-packages/nvidia/nccl/lib:${LD_LIBRARY_PATH:-}"
+python examples/qwen4_native_smoke.py
+# In a container with two visible GPUs
+python -m torch.distributed.run --standalone --nproc-per-node=2 examples/qwen4_native_smoke.py
 ```
 
-Use `python -m vllm.entrypoints.cli.main` through this interpreter. A system
-`vllm` executable may point at a different Python environment.
+Use `python -m vllm.entrypoints.cli.main` through this interpreter. For TP,
+Torch uses NCCL process groups. With FLAGCX_PATH set, FL routes device
+reductions through the FlagCX C API and disables competing custom reductions.
+Without that variable CUDA uses the upstream communicator.
+
+With Triton 3.8 on NVIDIA the default FlagGems ATen replacements are limited
+to embedding, ones, zeros and cat because the pinned pointwise generator
+uses an incompatible block pointer API. Explicit whitelists override this
+selection. FL model operators are selected separately through OpManager.
 
 The factory binds components by name alone. QSA can use a platform-provided
 class for a different cache layout. PLE uses the platform's metadata alignment
@@ -45,14 +54,12 @@ contracts and CUDA iHC combine numerics. The targeted routing tests run without
 the repository-wide multi-vendor fixtures. Neither suite requires checkpoint
 weights or measures end-to-end serving performance.
 
-## Single-GPU inference check
+## Inference checks
 
-Run `python examples/qwen4_native_smoke.py` in the activated environment.
-The script checks the upstream CUDA platform and NVIDIA policy and traces HC operator resolution
-during generation. It builds one linear layer followed by two QSA layers. It checks
-that both QSA layers use the same CUDA top-k tensor, verifies the FL model
-module in-process and generates three greedy tokens
-for each of two prompts. It uses eager BF16, Triton MoE and GDN, FlashAttention
-and the native sampler. The single-process setting allows inspection without
-enabling pickle-based RPC. This verifies execution and token bounds only.
-It does not validate checkpoint accuracy, MTP decoding or multi-GPU execution.
+The smoke test uses synthetic BF16 weights in eager mode, one linear layer
+and two QSA layers with a shared CUDA top-k tensor. It checks PlatformFL,
+the worker, FL model registration, the selected HC provider and calls to
+the FlagGems HC kernel during generation. With two ranks it also requires
+actual FlagCX all-reduce calls. Each of two prompts generates three tokens.
+This checks execution and token bounds only. It does not measure accuracy
+on a checkpoint, MTP decoding or performance.

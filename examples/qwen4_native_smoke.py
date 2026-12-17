@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Single-GPU smoke for the FL plugin. Uses synthetic weights, no downloads."""
+"""One or two H100s via the FL plugin. Uses synthetic weights, no downloads."""
 
+from contextlib import ExitStack
 import os
 import tempfile
 from unittest.mock import patch
@@ -11,12 +12,14 @@ def check_model(model):
     from vllm.platforms.cuda import CudaPlatform
 
     from vllm_fl.dispatch.config.utils import get_platform_name
+    from vllm_fl.platform import PlatformFL
 
-    assert type(current_platform) is CudaPlatform, type(current_platform)
+    assert type(current_platform) is PlatformFL, type(current_platform)
+    assert isinstance(current_platform, CudaPlatform)
     assert get_platform_name() == "nvidia"
     assert current_platform.is_cuda()
     worker = model.vllm_config.parallel_config.worker_cls
-    assert worker == "vllm.v1.worker.gpu_worker.Worker", worker
+    assert worker == "vllm_fl.worker.nvidia_worker.NvidiaWorkerFL", worker
     print("Worker", worker)
     print("Platform", type(current_platform).__name__)
     backbone = model.model
@@ -36,6 +39,9 @@ def main():
     from transformers import Qwen4ExpTextConfig
     from vllm import LLM, SamplingParams
 
+    tp = int(os.getenv("WORLD_SIZE", "1"))
+    if tp > 1 and not os.getenv("FLAGCX_PATH"):
+        raise RuntimeError("Set FLAGCX_PATH for the distributed FlagOS check")
     config = Qwen4ExpTextConfig(
         vocab_size=1024,
         hidden_size=512,
@@ -66,6 +72,8 @@ def main():
         config.save_pretrained(path)
         llm = LLM(
             model=path,
+            tensor_parallel_size=tp,
+            distributed_executor_backend="external_launcher" if tp > 1 else "uni",
             load_format="dummy",
             skip_tokenizer_init=True,
             dtype="bfloat16",
@@ -83,12 +91,31 @@ def main():
         assert model_type == ["vllm_fl.models.qwen4_exp.model"], model_type
         prompts = [{"prompt_token_ids": [1, 2, 3]}, {"prompt_token_ids": [8, 9]}]
         params = SamplingParams(temperature=0, max_tokens=3, ignore_eos=True)
+        import flag_gems
+        from flaggems_vllm.ops.qwen4 import hyperconnection as hc
+        from vllm.distributed import get_tp_group
+
         from vllm_fl.dispatch import get_default_manager
 
         manager = get_default_manager()
-        with patch.object(manager, "resolve", wraps=manager.resolve) as trace:
+        assert flag_gems.all_registered_ops()
+        assert manager.get_selected_impl_id("fl_qwen4_hc_gate_mix") == "flagos.qwen4"
+        with ExitStack() as stack:
+            gate = stack.enter_context(
+                patch.object(hc, "qwen4_hc_gate_reduce", wraps=hc.qwen4_hc_gate_reduce)
+            )
+            if tp > 1:
+                cx = get_tp_group().device_communicator.pyflagcx_comm
+                assert cx.available and not cx.disabled
+                reduce = stack.enter_context(
+                    patch.object(cx.flagcx, "flagcxAllReduce", wraps=cx.flagcx.flagcxAllReduce)
+                )
             outputs = llm.generate(prompts, params, use_tqdm=False)
-        trace.assert_any_call("fl_qwen4_hc_gate_mix")
+            assert gate.called
+            print("FlagGems HC calls", gate.call_count)
+            if tp > 1:
+                assert reduce.called
+                print("FlagCX all-reduce calls", reduce.call_count)
         assert len(outputs) == 2
         for output in outputs:
             ids = output.outputs[0].token_ids
