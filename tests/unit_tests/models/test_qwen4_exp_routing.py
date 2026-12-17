@@ -19,7 +19,9 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def method(path, cls, name, namespace):
     tree = ast.parse((ROOT / path).read_text())
-    owner = next(n for n in tree.body if getattr(n, "name", None) == cls)
+    owner = tree if cls is None else next(
+        n for n in tree.body if getattr(n, "name", None) == cls
+    )
     node = next(n for n in owner.body if getattr(n, "name", None) == name)
     exec(
         compile(
@@ -137,6 +139,16 @@ def test_thead_moe_provider_guards_and_error_propagation(monkeypatch, case):
 
 @pytest.mark.parametrize("tokens", [0, 2])
 def test_qsa_uses_vendor_export_and_excludes_packed_count(monkeypatch, tokens):
+    # Execute the actual CPU routing functions without importing the vendor
+    # package initializer, which loads the T-Head FlashAttention extension.
+    path = "vllm_fl/dispatch/backends/vendor/thead/impl/qsa_sparse.py"
+    adapter = ModuleType("vllm_fl.dispatch.backends.vendor.thead.impl.qsa_sparse")
+    reference = method(path, None, "reference_sparse_attention", {})
+    adapter.packed_sparse_attention = method(
+        path, None, "packed_sparse_attention",
+        {"torch": torch, "reference_sparse_attention": reference},
+    )
+    monkeypatch.setitem(sys.modules, adapter.__name__, adapter)
     sparse, store = Mock(), Mock()
     package = ModuleType("flaggems_vllm")
     package.qsa_sparse_paged_attention = sparse

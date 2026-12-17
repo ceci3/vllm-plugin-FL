@@ -238,7 +238,7 @@ def video(monkeypatch):
 
     cap = Capture()
     monkeypatch.setattr(OpenCVVideoBackendMixin, "open_video_capture", lambda _: cap)
-    monkeypatch.setattr(OpenCVVideoBackendMixin, "get_video_metadata", lambda _: source)
+    monkeypatch.setattr(OpenCVVideoBackendMixin, "get_video_metadata", lambda _, *, cap: source)
 
     def read(cap, indices, **kwargs):
         reads.append((cap, indices, kwargs))
