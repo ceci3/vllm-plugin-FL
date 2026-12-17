@@ -374,9 +374,7 @@ def test_parent_registration_keeps_other_vendor_allocator_unchanged(
     result = namespace["register"]()
     namespace["_install_metax_compat"].assert_called_once_with()
     assert result == (
-        "vllm_fl.nvidia_platform.NvidiaPlatformFL"
-        if vendor == "nvidia"
-        else "vllm_fl.platform.PlatformFL"
+        None if vendor == "nvidia" else "vllm_fl.platform.PlatformFL"
     )
     assert vars(torch.accelerator) == original
     musa.empty_cache.assert_not_called()

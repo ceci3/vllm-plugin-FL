@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Platform discovery before vLLM initializes current_platform."""
+"""Hardware discovery before and after vLLM selects its platform."""
 
 from importlib.util import find_spec
 
@@ -25,3 +25,10 @@ def detect_vendor() -> str:
         if not cuda_platform_plugin():
             raise
         return "nvidia"
+
+
+def platform_vendor(platform) -> str:
+    """Respect FL platform identity even on devices using the CUDA API."""
+    if getattr(platform, "is_cuda", None) and platform.is_cuda():
+        return "nvidia"
+    return getattr(platform, "vendor_name", None) or "unknown"

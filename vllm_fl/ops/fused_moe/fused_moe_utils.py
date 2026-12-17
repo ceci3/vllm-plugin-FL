@@ -434,7 +434,7 @@ class TritonExpertsFL(TritonExperts):
 
         # T-Head's provider implements standard unquantized SiLU experts.
         thead_fused = (
-            current_platform.vendor_name == "thead"
+            getattr(current_platform, "vendor_name", None) == "thead"
             and fl_envs.VLLM_FL_USE_FLAGGEMS_VLLM
             and self.moe_config.moe_backend in ("auto", "triton")
             and activation == MoEActivation.SILU

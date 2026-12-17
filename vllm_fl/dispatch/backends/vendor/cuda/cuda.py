@@ -35,9 +35,8 @@ class CudaBackend(Backend):
         """
         Check if CUDA hardware and libraries are available.
 
-        This method uses the platform's vendor information from FlagGems
-        to determine if the device is a real NVIDIA GPU, decoupling from
-        CUDA-alike devices (MACA, MUSA, etc.) which have their own vendor names.
+        Accept native CUDA and FL's NVIDIA identity. A CUDA-like device
+        label alone does not imply compatibility with NVIDIA kernels.
         """
         if CudaBackend._available is None:
             try:
@@ -47,11 +46,9 @@ class CudaBackend(Backend):
                     return False
 
                 from vllm.platforms import current_platform
+                from vllm_fl.hardware import platform_vendor
 
-                if getattr(current_platform, "vendor_name", None) == "nvidia":
-                    CudaBackend._available = True
-                else:
-                    CudaBackend._available = False
+                CudaBackend._available = platform_vendor(current_platform) == "nvidia"
             except Exception:
                 CudaBackend._available = False
         return CudaBackend._available

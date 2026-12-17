@@ -492,7 +492,7 @@ def test_register_selects_native_cuda_semantics_for_nvidia(monkeypatch):
         lambda: SimpleNamespace(vendor_name="nvidia"),
     )
 
-    assert vllm_fl.register() == "vllm_fl.nvidia_platform.NvidiaPlatformFL"
+    assert vllm_fl.register() is None
 
 
 @pytest.mark.parametrize("vendor", ["iluvatar", "nvidia"])

@@ -20,9 +20,8 @@ contract. The entries below retain their original providers. Missing interface r
 ATen registration (`flag_gems.enable()`), device detection, runtime utilities,
 and backend launch/configuration helpers retain their existing providers.
 
-NVIDIA normally uses upstream attention backend selection. When
-`VLLM_FL_USE_FLAGGEMS_ATTN=1` selects the existing FlagGems attention provider,
-its `do_kv_cache_update` in
+NVIDIA uses upstream attention backend selection. For explicit FL dispatch
+to the FlagGems attention provider, its `do_kv_cache_update` in
 `vllm_fl/dispatch/backends/flaggems/impl/attention.py` uses upstream's
 stride-aware Triton writer. The public FlagGems-vllm cache writer assumes
 contiguous token/head layout and cannot directly replace that call for packed

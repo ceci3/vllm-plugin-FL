@@ -28,12 +28,14 @@ class TestLayerBinding(unittest.TestCase):
         self.assertEqual(self.spec(80).components(), ("qsa", "moe", "ihc"))
 
     def test_qsa_override_only_changes_the_attention_class(self):
+        class CustomPlatform:
+            qwen4_qsa_cls = "example.CustomQSA"
+
         bound = FACTORY.bind(self.spec())
         with (
-            patch("vllm.platforms.current_platform") as platform,
+            patch("vllm.platforms.current_platform", CustomPlatform()),
             patch("vllm.utils.import_utils.resolve_obj_by_qualname") as resolve,
         ):
-            platform.qwen4_qsa_cls = "example.CustomQSA"
             self.assertIs(bound["qsa"].load(), resolve.return_value)
             resolve.assert_called_once_with("example.CustomQSA")
         self.assertEqual(bound["moe"].name, "upstream.moe")

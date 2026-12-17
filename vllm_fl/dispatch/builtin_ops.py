@@ -50,8 +50,9 @@ def _get_current_vendor_backend_dirs(available_vendor_dirs: set[str]) -> set[str
     """Detect current platform vendor name and return its backend directory."""
     try:
         from vllm.platforms import current_platform
+        from vllm_fl.hardware import platform_vendor
 
-        vendor_name = getattr(current_platform, "vendor_name", None)
+        vendor_name = platform_vendor(current_platform)
         if not isinstance(vendor_name, str) or not vendor_name:
             return None
         return _find_vendor_backend_dir(vendor_name, available_vendor_dirs)

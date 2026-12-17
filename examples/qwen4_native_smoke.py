@@ -8,11 +8,16 @@ from unittest.mock import patch
 
 def check_model(model):
     from vllm.platforms import current_platform
+    from vllm.platforms.cuda import CudaPlatform
 
-    from vllm_fl.nvidia_platform import NvidiaPlatformFL
+    from vllm_fl.dispatch.config.utils import get_platform_name
 
-    assert isinstance(current_platform, NvidiaPlatformFL), type(current_platform)
+    assert type(current_platform) is CudaPlatform, type(current_platform)
+    assert get_platform_name() == "nvidia"
     assert current_platform.is_cuda()
+    worker = model.vllm_config.parallel_config.worker_cls
+    assert worker == "vllm.v1.worker.gpu_worker.Worker", worker
+    print("Worker", worker)
     print("Platform", type(current_platform).__name__)
     backbone = model.model
     buffer = backbone.topk_indices_buffer

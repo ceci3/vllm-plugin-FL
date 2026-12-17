@@ -246,7 +246,7 @@ def _install_kunlunxin_fla_alias() -> None:
 
 
 def register():
-    """Register the FL platform."""
+    """Leave native CUDA selection to vLLM. Adapt the empty wheels here."""
     _init_vendor_device()
 
     # PlatformFL is accelerator-shaped. For the standard FlagGems ARM target,
@@ -259,11 +259,12 @@ def register():
     from vllm_fl.hardware import detect_vendor
 
     vendor_name = detect_vendor()
-    if vendor_name != "nvidia":
-        # Other accelerators still use EMPTY wheels. NVIDIA uses upstream's
-        # native CUDA extensions and must not replace failed imports with stubs.
-        _patch_custom_ops(vendor_name)
-        _patch_flash_attn_import()
+    if vendor_name == "nvidia":
+        # The general plugin still registers FL models and operators.
+        return None
+
+    _patch_custom_ops(vendor_name)
+    _patch_flash_attn_import()
 
     # Note: FlagCX connector registration is deferred to register_model()
     # to avoid circular imports during VllmConfig.__post_init__ in spawned
@@ -280,8 +281,6 @@ def register():
     if vendor_name in ("mthreads", "enflame", "gcu", "tsingmicro"):
         # Choose the legacy runner before VllmConfig reads model defaults.
         os.environ.setdefault("VLLM_USE_V2_MODEL_RUNNER", "0")
-    if vendor_name == "nvidia":
-        return "vllm_fl.nvidia_platform.NvidiaPlatformFL"
 
     return "vllm_fl.platform.PlatformFL"
 
@@ -393,9 +392,9 @@ def register_model():
 
     _register_flagcx_connector()
 
-    from vllm_fl.hardware import has_flag_gems
+    from vllm_fl.hardware import has_flag_gems, platform_vendor
 
-    vendor_name = current_platform.vendor_name
+    vendor_name = platform_vendor(current_platform)
     if vendor_name != "nvidia" or has_flag_gems():
         register_quant_linear()
         register_router()

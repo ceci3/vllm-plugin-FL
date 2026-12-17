@@ -22,7 +22,7 @@ def _qsa():
     from vllm.platforms import current_platform
     from vllm.utils.import_utils import resolve_obj_by_qualname
 
-    override = getattr(current_platform, "qwen4_qsa_cls", None)
+    override = getattr(type(current_platform), "qwen4_qsa_cls", None)
     if override:
         return resolve_obj_by_qualname(override)
     from vllm.models.qwen4_exp.nvidia.model import Qwen4ExpQSAAttention

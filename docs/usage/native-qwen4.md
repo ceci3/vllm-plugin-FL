@@ -1,11 +1,14 @@
-# Qwen4Exp through the FL platform on NVIDIA
+# Qwen4Exp through the FL plugin on native CUDA
 
-Use the standard FL plugin entry points with vLLM 0.35.0. NVIDIA selects
-`NvidiaPlatformFL`, a subclass of vLLM's CUDA platform. When FlagGems is
-absent, FL verifies CUDA through vLLM and retains its GPU worker. An explicit
-non-NVIDIA target cannot fall back to CUDA. Other accelerators continue to
-use the existing FL platform routing. No model-specific platform switch is
-required.
+For vLLM 0.35.0 the FL platform hook returns `None` on NVIDIA. vLLM selects
+its own CUDA platform and worker. The general plugin still registers FL models.
+Dispatch uses vLLM's CUDA identity to load the NVIDIA operator policy. Other
+accelerators using empty wheels keep the shared FL platform.
+
+On CUDA, FL no longer switches the worker, communicator or attention backend
+automatically. `FLAGCX_PATH` and `VLLM_FL_USE_FLAGGEMS_ATTN` do not override
+those native platform choices. The optional FL worker remains available via
+`--worker-cls vllm_fl.worker.nvidia_worker.NvidiaWorkerFL` with its dependencies.
 
 From the FL checkout inside the container with vLLM 0.35.0 installed, use a
 separate environment for the plugin entry points. This assumes setuptools,
@@ -45,7 +48,7 @@ weights or measures end-to-end serving performance.
 ## Single-GPU inference check
 
 Run `python examples/qwen4_native_smoke.py` in the activated environment.
-The script asserts the FL CUDA platform and traces HC operator resolution
+The script checks the upstream CUDA platform and NVIDIA policy and traces HC operator resolution
 during generation. It builds one linear layer followed by two QSA layers. It checks
 that both QSA layers use the same CUDA top-k tensor, verifies the FL model
 module in-process and generates three greedy tokens

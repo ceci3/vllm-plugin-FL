@@ -110,7 +110,7 @@ def _ple_gate(
     from vllm.platforms import current_platform
 
     fusion = _fl_ple_fusion()
-    if fusion is not None and getattr(current_platform, "requires_aligned_ple", False):
+    if fusion is not None and getattr(type(current_platform), "requires_aligned_ple", False):
         # The merged projection produces row-strided K and V views. The
         # library kernel accepts dense rows.
         key, value, hidden = key.contiguous(), value.contiguous(), hidden.contiguous()

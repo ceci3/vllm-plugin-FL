@@ -18,7 +18,9 @@ class TestPlatformRegistration(unittest.TestCase):
             patch("vllm.platforms.cuda_platform_plugin", return_value="cuda"),
             patch.object(vllm_fl, "_arm_cpu_platform", return_value=None),
         ):
-            self.assertEqual(vllm_fl.register(), "vllm_fl.nvidia_platform.NvidiaPlatformFL")
+            os.environ.pop("VLLM_WORKER_MULTIPROC_METHOD", None)
+            self.assertIsNone(vllm_fl.register())
+            self.assertNotIn("VLLM_WORKER_MULTIPROC_METHOD", os.environ)
 
     def test_explicit_target_cannot_fall_back_to_cuda(self):
         with (
@@ -37,7 +39,7 @@ class TestPlatformRegistration(unittest.TestCase):
             patch.object(vllm_fl, "_register_flagcx_connector") as connector,
             patch("vllm_fl.patches.minicpmo_audio.patch_minicpmo_audio_budget"),
         ):
-            platform.vendor_name = "nvidia"
+            platform.is_cuda.return_value = True
             vllm_fl.register_model()
             register.assert_called_once_with()
             connector.assert_called_once_with()

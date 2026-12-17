@@ -257,7 +257,7 @@ class Qwen4ExpModel(upstream.Qwen4ExpModel):
 class Qwen4ExpForCausalLM(upstream.Qwen4ExpForCausalLM):
     @classmethod
     def get_model_state_cls(cls):
-        if getattr(current_platform, "requires_aligned_ple", False):
+        if getattr(type(current_platform), "requires_aligned_ple", False):
             from .model_state import Qwen4ExpModelStateFL
 
             return Qwen4ExpModelStateFL
@@ -341,7 +341,7 @@ class Qwen4ExpProcessingInfo(upstream.Qwen4ExpProcessingInfo):
 class Qwen4ExpForConditionalGeneration(upstream.Qwen4ExpForConditionalGeneration):
     @classmethod
     def get_model_state_cls(cls):
-        if getattr(current_platform, "requires_aligned_ple", False):
+        if getattr(type(current_platform), "requires_aligned_ple", False):
             from .model_state import Qwen4ExpModelStateFL
 
             return Qwen4ExpModelStateFL

@@ -79,8 +79,9 @@ def get_platform_name() -> str:
     """
     try:
         from vllm.platforms import current_platform
+        from vllm_fl.hardware import platform_vendor
 
-        return current_platform.vendor_name
+        return platform_vendor(current_platform)
     except ImportError:
         pass
 
