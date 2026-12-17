@@ -84,7 +84,7 @@ class _AlignedPleBackend(PleShortConvAttentionBackend):
 
 class Qwen4ExpPLELayer(upstream.Qwen4ExpPLELayer):
     def get_attn_backend(self) -> type[PleShortConvAttentionBackend]:
-        if current_platform.vendor_name == "thead":
+        if getattr(current_platform, "vendor_name", None) == "thead":
             return _AlignedPleBackend
         return super().get_attn_backend()
 

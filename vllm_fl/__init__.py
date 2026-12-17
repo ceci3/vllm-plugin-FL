@@ -247,6 +247,9 @@ def _install_kunlunxin_fla_alias() -> None:
 
 def register():
     """Register the FL platform."""
+    if os.getenv("VLLM_FL_NATIVE_QWEN4") == "1":
+        # Let vLLM own platform discovery, device setup and execution.
+        return None
     _init_vendor_device()
 
     # PlatformFL is accelerator-shaped. For the standard FlagGems ARM target,
@@ -332,10 +335,36 @@ def _register_gdn_packed_decode_patch() -> bool:
     return patch_fn()
 
 
+def _register_qwen4_exp():
+    from vllm.model_executor.models import ModelRegistry
+
+    from vllm_fl.models.qwen4_exp.multimodal import register_video_loader
+
+    register_video_loader()
+
+    ModelRegistry.register_model(
+        "Qwen4ExpForCausalLM",
+        "vllm_fl.models.qwen4_exp.model:Qwen4ExpForCausalLM",
+    )
+    ModelRegistry.register_model(
+        "Qwen4ExpForConditionalGeneration",
+        "vllm_fl.models.qwen4_exp.model:Qwen4ExpForConditionalGeneration",
+    )
+    ModelRegistry.register_model(
+        "Qwen4ExpMTP", "vllm_fl.models.qwen4_exp.mtp:Qwen4ExpMTP"
+    )
+
+
 def register_model():
     """Register FL runtime extensions after vLLM model discovery."""
 
     from vllm.platforms import current_platform
+
+    if os.getenv("VLLM_FL_NATIVE_QWEN4") == "1":
+        if not current_platform.is_cuda():
+            raise RuntimeError("VLLM_FL_NATIVE_QWEN4 requires native NVIDIA CUDA")
+        _register_qwen4_exp()
+        return
 
     if current_platform.device_type == "cpu" and _arm_cpu_platform() is not None:
         from vllm_fl.patches.arm_cpu_gdn import (
@@ -399,23 +428,7 @@ def register_model():
         patch_minicpmo_audio_budget()
 
     if vendor_name in ("nvidia", "thead"):
-        from vllm.model_executor.models import ModelRegistry
-
-        from vllm_fl.models.qwen4_exp.multimodal import register_video_loader
-
-        register_video_loader()
-
-        ModelRegistry.register_model(
-            "Qwen4ExpForCausalLM",
-            "vllm_fl.models.qwen4_exp.model:Qwen4ExpForCausalLM",
-        )
-        ModelRegistry.register_model(
-            "Qwen4ExpForConditionalGeneration",
-            "vllm_fl.models.qwen4_exp.model:Qwen4ExpForConditionalGeneration",
-        )
-        ModelRegistry.register_model(
-            "Qwen4ExpMTP", "vllm_fl.models.qwen4_exp.mtp:Qwen4ExpMTP"
-        )
+        _register_qwen4_exp()
 
     if vendor_name == "ascend":
         # Import registers the ModelSlim quantization config before model

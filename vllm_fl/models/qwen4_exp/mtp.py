@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-# Adapted from vLLM v0.32.0 for FL operator dispatch.
+# Adapted from vLLM v0.35.0 for FL operator dispatch.
 """Inference-only Qwen4Exp MTP (Multi-Token Predictor) model.
 
 The MTP draft model reuses the Qwen4Exp backbone (PLE/HC/MoE) but:
@@ -20,9 +20,6 @@ from transformers import Qwen4ExpTextConfig
 
 from vllm.config import VllmConfig, set_current_vllm_config
 from vllm.distributed import get_pp_group
-from vllm.model_executor.layers.fused_moe.utils import (
-    is_model_fused_shared_expert_compatible,
-)
 from vllm.model_executor.layers.layernorm import GemmaRMSNorm
 from vllm.model_executor.layers.linear import ColumnParallelLinear
 from vllm.model_executor.layers.logits_processor import LogitsProcessor
@@ -32,6 +29,7 @@ from vllm.model_executor.layers.vocab_parallel_embedding import (
 )
 from vllm.model_executor.models.utils import (
     PPMissingLayer,
+    get_fused_shared_expert_layers,
     make_empty_intermediate_tensors_factory,
     maybe_prefix,
 )
@@ -47,6 +45,7 @@ from .model import (
     is_hc_sequence_parallel_enabled,
 )
 from .quantization import configure_bf16_weights
+from .resources import allocate_qsa_buffer
 
 
 class Qwen4ExpMultiTokenPredictor(upstream.Qwen4ExpMultiTokenPredictor):
@@ -74,8 +73,14 @@ class Qwen4ExpMultiTokenPredictor(upstream.Qwen4ExpMultiTokenPredictor):
         draft_vllm_config = upstream._make_draft_vllm_config(
             vllm_config,
             self.mtp_start_layer_idx,
+            self.num_mtp_layers,
         )
         configure_bf16_weights(draft_vllm_config)
+        topk_indices_buffer = allocate_qsa_buffer(
+            vllm_config,
+            config,
+            enabled=getattr(config, "indexer_n_heads", None) is not None,
+        )
         with set_current_vllm_config(draft_vllm_config, prefix=prefix):
             # residual_linear_shared fusion: fc_embedding projects the token
             # embedding, fc_hidden (shared across HC branches) projects the
@@ -103,14 +108,15 @@ class Qwen4ExpMultiTokenPredictor(upstream.Qwen4ExpMultiTokenPredictor):
                 Qwen4ExpDecoderLayer(
                     draft_vllm_config,
                     layer_type="qwen_sparse_attention",
+                    topk_indices_buffer=topk_indices_buffer,
                     prefix=f"{prefix}.layers.{self.mtp_start_layer_idx + idx}",
                 )
                 for idx in range(self.num_mtp_layers)
             )
-        self.is_fused_shared_expert_enabled = is_model_fused_shared_expert_compatible(
-            self.layers,
+        self.fused_shared_expert_layers = get_fused_shared_expert_layers(
+            self,
             Qwen4ExpSparseMoeBlock,
-            "mlp",
+            enable_eplb=vllm_config.parallel_config.enable_eplb,
         )
 
         self.pre_fc_norm_embedding = GemmaRMSNorm(

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-# Adapted from vLLM v0.32.0 for FL operator dispatch.
+# Adapted from vLLM v0.35.0 for FL operator dispatch.
 """Qwen4Exp constructors for FL layers and quantization.
 
 The upstream models own forward, weight loading and model interfaces.
@@ -12,21 +12,13 @@ import torch
 from torch import nn
 from transformers import Qwen4ExpConfig, Qwen4ExpTextConfig
 from vllm.config import VllmConfig
+from vllm.config.kernel import NATIVE_MEGA_MOE_BACKENDS
 from vllm.distributed import get_pp_group
-from vllm.model_executor.layers.fused_moe.utils import (
-    is_model_fused_shared_expert_compatible,
-)
 from vllm.model_executor.layers.fusion.mm_input_norm import build_mm_input_norm
 from vllm.model_executor.layers.logits_processor import LogitsProcessor
-from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (
-    QwenGatedDeltaNetAttention,
-)
 from vllm.model_executor.layers.vocab_parallel_embedding import (
     ParallelLMHead,
     VocabParallelEmbedding,
-)
-from vllm.model_executor.models.qwen3_next import (
-    Qwen3NextAttention,
 )
 from vllm.model_executor.models.qwen3_vl import (
     Qwen3_VisionTransformer,
@@ -34,8 +26,10 @@ from vllm.model_executor.models.qwen3_vl import (
     Qwen3VLMultiModalProcessor,
 )
 from vllm.model_executor.models.utils import (
+    PPMissingLayer,
     StageMissingLayer,
     extract_layer_index,
+    get_fused_shared_expert_layers,
     make_empty_intermediate_tensors_factory,
     make_layers,
     maybe_prefix,
@@ -53,15 +47,19 @@ from vllm.models.qwen4_exp.nvidia.model import (
 from vllm.models.qwen4_exp.nvidia.ops.cute_dsl.hc_down_silu import (
     request_hc_down_silu_warmup,
 )
-from vllm.models.qwen4_exp.nvidia.qsa import Qwen4ExpQSAAttention
 from vllm.multimodal import MULTIMODAL_REGISTRY
 from vllm.platforms import current_platform
 from vllm.tokenizers.registry import cached_tokenizer_from_config
 
+from vllm_fl.hardware import platform_vendor
+from vllm_fl.resources import SharedBuffer
+
+from .components import FACTORY
 from .hyperconnection import GatedResidual, HyperConnectionConfig
 from .multimodal import validate_video_fps, validate_video_pruning
-from .ple_layer import Qwen4ExpPLELayer
+from .spec import layer_spec
 from .quantization import configure_bf16_weights
+from .resources import allocate_qsa_buffer, validate_qsa_buffer
 
 
 class Qwen4ExpDecoderLayer(upstream.Qwen4ExpDecoderLayer):
@@ -70,6 +68,7 @@ class Qwen4ExpDecoderLayer(upstream.Qwen4ExpDecoderLayer):
         vllm_config: VllmConfig,
         layer_type: str,
         prefix: str = "",
+        topk_indices_buffer: torch.Tensor | None = None,
     ) -> None:
         nn.Module.__init__(self)
         config: Qwen4ExpTextConfig = vllm_config.model_config.hf_text_config
@@ -83,64 +82,66 @@ class Qwen4ExpDecoderLayer(upstream.Qwen4ExpDecoderLayer):
         self.use_sequence_parallel = (
             vllm_config.parallel_config.use_sequence_parallel_moe
         )
-        self.ple: Qwen4ExpPLELayer | None = None
-        ple_layer_ids = config.ple_layer_ids
-        if (self.layer_idx + 1) in ple_layer_ids:
-            ple_layer_ids_sorted = sorted(set(ple_layer_ids))
-            ple_dense_layer_id_map = {
-                abs_id: idx for idx, abs_id in enumerate(ple_layer_ids_sorted)
-            }
-            ple_dense_layer_id = ple_dense_layer_id_map[self.layer_idx + 1]
-            self.ple = Qwen4ExpPLELayer(
+        spec = layer_spec(
+            config,
+            self.layer_idx,
+            layer_type,
+            _QSA_LAYER_TYPES,
+            mega_moe=vllm_config.kernel_config.moe_backend in NATIVE_MEGA_MOE_BACKENDS,
+        )
+        if spec.attention == "qsa":
+            validate_qsa_buffer(topk_indices_buffer, vllm_config, config, spec.index)
+        bound = FACTORY.build(spec, platform_vendor(current_platform))
+        self.ple = None
+        if spec.ple_index is not None:
+            self.ple = bound["ple"](
                 config,
                 vllm_config=vllm_config,
                 layer_idx=self.layer_idx,
-                ple_dense_layer_id=ple_dense_layer_id,
+                ple_dense_layer_id=spec.ple_index,
                 prefix=f"{prefix}.ple",
                 use_sequence_parallel=self.use_hc_sequence_parallel,
             )
 
-        if layer_type == "linear_attention":
-            self.linear_attn = QwenGatedDeltaNetAttention(
+        attention = bound[spec.attention]
+        reduce_results = not self.use_hc_sequence_parallel
+        if spec.attention == "gdn":
+            self.linear_attn = attention(
                 config,
                 vllm_config=vllm_config,
                 prefix=f"{prefix}.linear_attn",
                 gqa_interleaved_layout=False,
-                reduce_results=not self.use_hc_sequence_parallel,
+                overlap_ba_proj=True,
+                reduce_results=reduce_results,
             )
-        elif layer_type in _QSA_LAYER_TYPES:
-            use_qsa = getattr(config, "indexer_n_heads", None) is not None
-            if not use_qsa:
-                self.self_attn = Qwen3NextAttention(
-                    config,
-                    model_config=vllm_config.model_config,
-                    cache_config=vllm_config.cache_config,
-                    quant_config=quant_config,
-                    prefix=f"{prefix}.self_attn",
-                    reduce_results=not self.use_hc_sequence_parallel,
-                )
-            else:
-                qsa_cls = Qwen4ExpQSAAttention
-                if current_platform.vendor_name == "thead":
-                    from .thead_qsa import Qwen4ExpQSAAttention as TheadQSAAttention
-
-                    qsa_cls = TheadQSAAttention
-                self.self_attn = qsa_cls(
-                    vllm_config=vllm_config,
-                    config=config,
-                    layer_id=self.layer_idx,
-                    quant_config=quant_config,
-                    prefix=f"{prefix}.self_attn",
-                    reduce_results=not self.use_hc_sequence_parallel,
-                )
+        elif spec.attention == "qsa":
+            self.self_attn = attention(
+                vllm_config=vllm_config,
+                config=config,
+                layer_id=spec.index,
+                topk_indices_buffer=topk_indices_buffer,
+                quant_config=quant_config,
+                prefix=f"{prefix}.self_attn",
+                reduce_results=reduce_results,
+            )
         else:
-            raise ValueError(f"Invalid layer_type {layer_type}")
+            self.self_attn = attention(
+                config,
+                model_config=vllm_config.model_config,
+                cache_config=vllm_config.cache_config,
+                quant_config=quant_config,
+                prefix=f"{prefix}.self_attn",
+                reduce_results=reduce_results,
+            )
 
-        self.mlp = Qwen4ExpSparseMoeBlock(
-            vllm_config=vllm_config,
-            prefix=f"{prefix}.mlp",
-            reduce_results=not self.use_hc_sequence_parallel,
-        )
+        if spec.ffn == "mega_moe":
+            self.mlp = bound[spec.ffn](vllm_config, prefix=f"{prefix}.mlp")
+        else:
+            self.mlp = bound[spec.ffn](
+                vllm_config=vllm_config,
+                prefix=f"{prefix}.mlp",
+                reduce_results=reduce_results,
+            )
 
         hc_config = HyperConnectionConfig(
             hc_count=config.hc_count,
@@ -150,11 +151,11 @@ class Qwen4ExpDecoderLayer(upstream.Qwen4ExpDecoderLayer):
             rms_norm_eps=config.rms_norm_eps,
             hc_per_branch_norm=True,
         )
-        self.attn_hyper_connection = GatedResidual(
+        self.attn_hyper_connection = bound[spec.hc](
             hc_config,
             prefix=maybe_prefix(prefix, "attn_hyper_connection"),
         )
-        self.mlp_hyper_connection = GatedResidual(
+        self.mlp_hyper_connection = bound[spec.hc](
             hc_config,
             prefix=maybe_prefix(prefix, "mlp_hyper_connection"),
         )
@@ -180,23 +181,35 @@ class Qwen4ExpModel(upstream.Qwen4ExpModel):
             if layer_type in _QSA_LAYER_TYPES
             and getattr(config, "indexer_n_heads", None) is not None
         )
-        self.embed_tokens = VocabParallelEmbedding(self.vocab_size, config.hidden_size)
+        topk = SharedBuffer(
+            allocate_qsa_buffer(vllm_config, config, enabled=bool(self._qsa_layer_ids)),
+            self._qsa_layer_ids,
+        )
+        # vLLM uses this attribute to rebind the draft model's indexer.
+        self.topk_indices_buffer = topk.tensor
+        if get_pp_group().is_first_rank:
+            self.embed_tokens = VocabParallelEmbedding(
+                self.vocab_size, config.hidden_size
+            )
+        else:
+            self.embed_tokens = PPMissingLayer()
 
         def get_layer(prefix: str) -> Qwen4ExpDecoderLayer:
             layer_idx = extract_layer_index(prefix)
             return Qwen4ExpDecoderLayer(
                 vllm_config,
                 layer_type=config.layer_types[layer_idx],
+                topk_indices_buffer=topk.for_layer(layer_idx),
                 prefix=prefix,
             )
 
         self.start_layer, self.end_layer, self.layers = make_layers(
             config.num_hidden_layers, get_layer, prefix=f"{prefix}.layers"
         )
-        self.is_fused_shared_expert_enabled = is_model_fused_shared_expert_compatible(
-            self.layers,
+        self.fused_shared_expert_layers = get_fused_shared_expert_layers(
+            self,
             Qwen4ExpSparseMoeBlock,
-            "mlp",
+            enable_eplb=vllm_config.parallel_config.enable_eplb,
         )
         intermediate_size = config.hidden_size * config.hc_count
         self.make_empty_intermediate_tensors = make_empty_intermediate_tensors_factory(
@@ -245,7 +258,7 @@ class Qwen4ExpModel(upstream.Qwen4ExpModel):
 class Qwen4ExpForCausalLM(upstream.Qwen4ExpForCausalLM):
     @classmethod
     def get_model_state_cls(cls):
-        if current_platform.vendor_name == "thead":
+        if getattr(current_platform, "vendor_name", None) == "thead":
             from .model_state import Qwen4ExpModelStateFL
 
             return Qwen4ExpModelStateFL
@@ -275,11 +288,15 @@ class Qwen4ExpForCausalLM(upstream.Qwen4ExpForCausalLM):
         self.model = Qwen4ExpModel(
             vllm_config=vllm_config, prefix=maybe_prefix(prefix, "model")
         )
-        self.lm_head = ParallelLMHead(
-            config.vocab_size,
-            config.hidden_size,
-            prefix=maybe_prefix(prefix, "lm_head"),
-        )
+        if get_pp_group().is_last_rank:
+            self.lm_head = ParallelLMHead(
+                config.vocab_size,
+                config.hidden_size,
+                quant_config=self.quant_config,
+                prefix=maybe_prefix(prefix, "lm_head"),
+            )
+        else:
+            self.lm_head = PPMissingLayer()
         self.logits_processor = LogitsProcessor(config.vocab_size)
         self.make_empty_intermediate_tensors = (
             self.model.make_empty_intermediate_tensors
@@ -325,7 +342,7 @@ class Qwen4ExpProcessingInfo(upstream.Qwen4ExpProcessingInfo):
 class Qwen4ExpForConditionalGeneration(upstream.Qwen4ExpForConditionalGeneration):
     @classmethod
     def get_model_state_cls(cls):
-        if current_platform.vendor_name == "thead":
+        if getattr(current_platform, "vendor_name", None) == "thead":
             from .model_state import Qwen4ExpModelStateFL
 
             return Qwen4ExpModelStateFL

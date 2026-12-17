@@ -101,7 +101,7 @@ def _ple_gate(
     eps: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     fusion = _fl_ple_fusion()
-    if fusion is not None and current_platform.vendor_name == "thead":
+    if fusion is not None and getattr(current_platform, "vendor_name", None) == "thead":
         # The merged projection produces row-strided K and V views. The
         # library kernel accepts dense rows.
         key, value, hidden = key.contiguous(), value.contiguous(), hidden.contiguous()
@@ -120,12 +120,34 @@ def _ple_gate(
     return ple.ple_gate(key, value, hidden, norm_key, norm_query, norm_conv, eps)
 
 
+# vLLM 0.35 no longer exports the private fake tensor functions. Keep
+# tracing independent of both the selected provider and the CUDA kernels.
+def _norm_meta(x, weight, eps, groups):
+    return x.new_empty(x.shape)
+
+
+def _mix_meta(x, logits, groups):
+    return x.new_empty((x.shape[0], x.shape[1] // groups))
+
+
+def _combine_meta(residual, block, injection, groups):
+    return residual.new_empty(residual.shape)
+
+
+def _combine_norm_meta(residual, block, injection, weight, eps, groups):
+    return residual.new_empty(residual.shape), residual.new_empty(residual.shape)
+
+
+def _ple_meta(key, value, hidden, norm_key, norm_query, norm_conv, eps):
+    return torch.empty_like(hidden), torch.empty_like(hidden)
+
+
 for op_name, implementation, fake in (
-    ("fl_qwen4_grouped_norm", _grouped_gemma_rmsnorm, hc._same_shape_fake),
-    ("fl_qwen4_hc_gate_mix", _hc_gate_mix, hc._hc_gate_mix_fake),
-    ("fl_qwen4_hc_combine", _hc_combine, hc._hc_combine_fake),
-    ("fl_qwen4_hc_combine_norm", _hc_combine_norm, hc._hc_combine_norm_fake),
-    ("fl_qwen4_ple_gate", _ple_gate, ple._ple_gate_fake),
+    ("fl_qwen4_grouped_norm", _grouped_gemma_rmsnorm, _norm_meta),
+    ("fl_qwen4_hc_gate_mix", _hc_gate_mix, _mix_meta),
+    ("fl_qwen4_hc_combine", _hc_combine, _combine_meta),
+    ("fl_qwen4_hc_combine_norm", _hc_combine_norm, _combine_norm_meta),
+    ("fl_qwen4_ple_gate", _ple_gate, _ple_meta),
 ):
     direct_register_custom_op(
         op_name=op_name,
