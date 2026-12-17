@@ -1,11 +1,11 @@
-# Qwen4Exp on native NVIDIA vLLM
+# Qwen4Exp through the FL platform on NVIDIA
 
-For vLLM 0.35.0, set `VLLM_FL_NATIVE_QWEN4=1` before importing vLLM in the
-frontend and all workers. This keeps native CUDA platform discovery, scheduling,
-worker setup and native kernels. The FL general plugin registers the text,
-multimodal and MTP models plus the Qwen video loader. Other plugin registrations
-are intentionally omitted in this mode. Leave the variable unset for the
-normal multi-vendor plugin path.
+Use the standard FL plugin entry points with vLLM 0.35.0. NVIDIA selects
+`NvidiaPlatformFL`, a subclass of vLLM's CUDA platform. When FlagGems is
+absent, FL verifies CUDA through vLLM and retains its GPU worker. An explicit
+non-NVIDIA target cannot fall back to CUDA. Other accelerators continue to
+use the existing FL platform routing. No model-specific platform switch is
+required.
 
 From the FL checkout inside the container with vLLM 0.35.0 installed, use a
 separate environment for the plugin entry points. This assumes setuptools,
@@ -14,7 +14,6 @@ source archives.
 
 ```bash
 python3 -m venv --without-pip --system-site-packages /workspace/fl-env
-export VLLM_FL_NATIVE_QWEN4=1
 python3 -m pip --python /workspace/fl-env/bin/python install modelscope==1.35.3
 SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0+refactor python3 -m pip \
     --python /workspace/fl-env/bin/python install --no-build-isolation --no-deps -e .
@@ -26,8 +25,12 @@ python -m pytest --noconftest -o addopts='' -q tests/unit_tests/models/test_qwen
 Use `python -m vllm.entrypoints.cli.main` through this interpreter. A system
 `vllm` executable may point at a different Python environment.
 
-At construction, `platform_vendor` reads vLLM's selected platform. The
-component factory resolves the model catalog and loads only selected classes.
+The factory binds components by name alone. QSA can use a platform-provided
+class for a different cache layout. PLE uses the platform's metadata alignment
+requirement. The five HC and PLE custom ops resolve through OpManager, which
+provides upstream vLLM kernels and optional FlagGems implementations. The
+optimized path retains its input-shape checks.
+
 `SharedBuffer` exposes the backbone's scratch tensor only to its QSA layers.
 These sequential layers reuse packed int32 top-k rows, not KV cache contents. The draft predictor
 initially allocates separate storage for upstream rebinding. Both paths use the
@@ -42,7 +45,8 @@ weights or measures end-to-end serving performance.
 ## Single-GPU inference check
 
 Run `python examples/qwen4_native_smoke.py` in the activated environment.
-The script builds one linear layer followed by two QSA layers. It checks
+The script asserts the FL CUDA platform and traces HC operator resolution
+during generation. It builds one linear layer followed by two QSA layers. It checks
 that both QSA layers use the same CUDA top-k tensor, verifies the FL model
 module in-process and generates three greedy tokens
 for each of two prompts. It uses eager BF16, Triton MoE and GDN, FlashAttention

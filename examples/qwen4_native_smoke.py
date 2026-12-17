@@ -3,9 +3,17 @@
 
 import os
 import tempfile
+from unittest.mock import patch
 
 
 def check_model(model):
+    from vllm.platforms import current_platform
+
+    from vllm_fl.nvidia_platform import NvidiaPlatformFL
+
+    assert isinstance(current_platform, NvidiaPlatformFL), type(current_platform)
+    assert current_platform.is_cuda()
+    print("Platform", type(current_platform).__name__)
     backbone = model.model
     buffer = backbone.topk_indices_buffer
     assert buffer is not None and buffer.is_cuda
@@ -16,7 +24,6 @@ def check_model(model):
 
 
 def main():
-    os.environ["VLLM_FL_NATIVE_QWEN4"] = "1"
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["VLLM_USE_FLASHINFER_SAMPLER"] = "0"
     # Inspect the live model without serializing callables across processes.
@@ -71,11 +78,17 @@ def main():
         assert model_type == ["vllm_fl.models.qwen4_exp.model"], model_type
         prompts = [{"prompt_token_ids": [1, 2, 3]}, {"prompt_token_ids": [8, 9]}]
         params = SamplingParams(temperature=0, max_tokens=3, ignore_eos=True)
-        outputs = llm.generate(prompts, params, use_tqdm=False)
+        from vllm_fl.dispatch import get_default_manager
+
+        manager = get_default_manager()
+        with patch.object(manager, "resolve", wraps=manager.resolve) as trace:
+            outputs = llm.generate(prompts, params, use_tqdm=False)
+        trace.assert_any_call("fl_qwen4_hc_gate_mix")
         assert len(outputs) == 2
         for output in outputs:
             ids = output.outputs[0].token_ids
             assert len(ids) == 3 and all(0 <= i < config.vocab_size for i in ids)
+        print("HC provider", manager.get_selected_impl_id("fl_qwen4_hc_gate_mix"))
         print("FL Qwen4Exp prefill + decode OK", model_type)
 
 

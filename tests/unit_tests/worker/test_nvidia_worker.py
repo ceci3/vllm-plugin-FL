@@ -35,7 +35,8 @@ def test_nvidia_platform_keeps_native_cuda_semantics():
 
 
 @pytest.mark.parametrize("use_v2", [False, True])
-def test_nvidia_platform_selects_target_version_worker_wrapper(monkeypatch, use_v2):
+@pytest.mark.parametrize("flag_gems", [False, True])
+def test_nvidia_platform_selects_target_version_worker_wrapper(monkeypatch, use_v2, flag_gems):
     from types import SimpleNamespace
     from unittest.mock import patch
 
@@ -44,7 +45,7 @@ def test_nvidia_platform_selects_target_version_worker_wrapper(monkeypatch, use_
     from vllm_fl.nvidia_platform import NvidiaPlatformFL
 
     parallel_config = SimpleNamespace(
-        worker_cls=None,
+        worker_cls="upstream",
         disable_custom_all_reduce=True,
     )
     vllm_config = SimpleNamespace(
@@ -57,6 +58,7 @@ def test_nvidia_platform_selects_target_version_worker_wrapper(monkeypatch, use_
 
     with monkeypatch.context() as state:
         state.setattr(NvidiaPlatformFL, "dist_backend", NvidiaPlatformFL.dist_backend)
+        state.setattr("vllm_fl.nvidia_platform.has_flag_gems", lambda: flag_gems)
         state.delenv("FLAGCX_PATH", raising=False)
         with patch.object(CudaPlatform, "check_and_update_config") as native_update:
             NvidiaPlatformFL.check_and_update_config(vllm_config)
@@ -64,7 +66,9 @@ def test_nvidia_platform_selects_target_version_worker_wrapper(monkeypatch, use_
         assert NvidiaPlatformFL.dist_backend == CudaPlatform.dist_backend
 
     assert vllm_config.use_v2_model_runner is use_v2
-    assert parallel_config.worker_cls == "vllm_fl.worker.nvidia_worker.NvidiaWorkerFL"
+    assert parallel_config.worker_cls == (
+        "vllm_fl.worker.nvidia_worker.NvidiaWorkerFL" if flag_gems else "upstream"
+    )
     assert parallel_config.disable_custom_all_reduce is True
     native_update.assert_called_once_with(vllm_config)
 

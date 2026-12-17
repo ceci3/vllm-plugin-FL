@@ -19,13 +19,13 @@ def _gqa():
 
 
 def _qsa():
-    from vllm.models.qwen4_exp.nvidia.qsa import Qwen4ExpQSAAttention
+    from vllm.platforms import current_platform
+    from vllm.utils.import_utils import resolve_obj_by_qualname
 
-    return Qwen4ExpQSAAttention
-
-
-def _thead_qsa():
-    from .thead_qsa import Qwen4ExpQSAAttention
+    override = getattr(current_platform, "qwen4_qsa_cls", None)
+    if override:
+        return resolve_obj_by_qualname(override)
+    from vllm.models.qwen4_exp.nvidia.model import Qwen4ExpQSAAttention
 
     return Qwen4ExpQSAAttention
 
@@ -58,8 +58,7 @@ FACTORY = ComponentFactory(
     [
         Backend("gdn", "upstream.gdn", _gdn),
         Backend("gqa", "upstream.gqa", _gqa),
-        Backend("qsa", "upstream.qsa", _qsa),
-        Backend("qsa", "thead.qsa", _thead_qsa, vendor="thead"),
+        Backend("qsa", "qsa", _qsa),
         Backend("moe", "upstream.moe", _moe),
         Backend("mega_moe", "upstream.mega_moe", _mega_moe),
         Backend("ihc", "fl.ihc", _ihc),

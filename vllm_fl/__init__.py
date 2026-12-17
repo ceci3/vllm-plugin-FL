@@ -175,9 +175,9 @@ def _init_vendor_device():
     """Apply compatibility hooks that must run before vLLM model imports."""
     _install_metax_compat()
 
-    from vllm_fl.utils import DeviceInfo
+    from vllm_fl.hardware import detect_vendor
 
-    vendor_name = DeviceInfo().vendor_name
+    vendor_name = detect_vendor()
     if vendor_name == "mthreads":
         # The parent process also calls accelerator cleanup when engine startup
         # fails before workers initialize their model/kernel compatibility hooks.
@@ -247,9 +247,6 @@ def _install_kunlunxin_fla_alias() -> None:
 
 def register():
     """Register the FL platform."""
-    if os.getenv("VLLM_FL_NATIVE_QWEN4") == "1":
-        # Let vLLM own platform discovery, device setup and execution.
-        return None
     _init_vendor_device()
 
     # PlatformFL is accelerator-shaped. For the standard FlagGems ARM target,
@@ -259,9 +256,9 @@ def register():
         logger.info("[vllm_fl] ARM64 CPU target -> vLLM CPU platform")
         return arm_cpu_platform
 
-    from vllm_fl.utils import DeviceInfo
+    from vllm_fl.hardware import detect_vendor
 
-    vendor_name = DeviceInfo().vendor_name
+    vendor_name = detect_vendor()
     if vendor_name != "nvidia":
         # Other accelerators still use EMPTY wheels. NVIDIA uses upstream's
         # native CUDA extensions and must not replace failed imports with stubs.
@@ -360,12 +357,6 @@ def register_model():
 
     from vllm.platforms import current_platform
 
-    if os.getenv("VLLM_FL_NATIVE_QWEN4") == "1":
-        if not current_platform.is_cuda():
-            raise RuntimeError("VLLM_FL_NATIVE_QWEN4 requires native NVIDIA CUDA")
-        _register_qwen4_exp()
-        return
-
     if current_platform.device_type == "cpu" and _arm_cpu_platform() is not None:
         from vllm_fl.patches.arm_cpu_gdn import (
             apply_arm_cpu_gdn_state_indices_patch,
@@ -402,13 +393,13 @@ def register_model():
 
     _register_flagcx_connector()
 
-    # Register OOT quant kernels so kernel selection can find them
-    register_quant_linear()
-    register_router()
+    from vllm_fl.hardware import has_flag_gems
 
-    from vllm_fl.utils import DeviceInfo
+    vendor_name = current_platform.vendor_name
+    if vendor_name != "nvidia" or has_flag_gems():
+        register_quant_linear()
+        register_router()
 
-    vendor_name = DeviceInfo().vendor_name
     if vendor_name == "iluvatar":
         from vllm_fl.dispatch.backends.vendor.iluvatar.shutdown import (
             install_worker_cleanup,

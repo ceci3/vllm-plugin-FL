@@ -51,7 +51,6 @@ from vllm.multimodal import MULTIMODAL_REGISTRY
 from vllm.platforms import current_platform
 from vllm.tokenizers.registry import cached_tokenizer_from_config
 
-from vllm_fl.hardware import platform_vendor
 from vllm_fl.resources import SharedBuffer
 
 from .components import FACTORY
@@ -91,7 +90,7 @@ class Qwen4ExpDecoderLayer(upstream.Qwen4ExpDecoderLayer):
         )
         if spec.attention == "qsa":
             validate_qsa_buffer(topk_indices_buffer, vllm_config, config, spec.index)
-        bound = FACTORY.build(spec, platform_vendor(current_platform))
+        bound = FACTORY.build(spec)
         self.ple = None
         if spec.ple_index is not None:
             self.ple = bound["ple"](
@@ -258,7 +257,7 @@ class Qwen4ExpModel(upstream.Qwen4ExpModel):
 class Qwen4ExpForCausalLM(upstream.Qwen4ExpForCausalLM):
     @classmethod
     def get_model_state_cls(cls):
-        if getattr(current_platform, "vendor_name", None) == "thead":
+        if getattr(current_platform, "requires_aligned_ple", False):
             from .model_state import Qwen4ExpModelStateFL
 
             return Qwen4ExpModelStateFL
@@ -342,7 +341,7 @@ class Qwen4ExpProcessingInfo(upstream.Qwen4ExpProcessingInfo):
 class Qwen4ExpForConditionalGeneration(upstream.Qwen4ExpForConditionalGeneration):
     @classmethod
     def get_model_state_cls(cls):
-        if getattr(current_platform, "vendor_name", None) == "thead":
+        if getattr(current_platform, "requires_aligned_ple", False):
             from .model_state import Qwen4ExpModelStateFL
 
             return Qwen4ExpModelStateFL

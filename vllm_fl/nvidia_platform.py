@@ -1,6 +1,6 @@
 # Copyright (c) 2026 BAAI. All rights reserved.
 
-"""FL runtime integration with the native vLLM 0.32 CUDA platform."""
+"""FL runtime integration with the native vLLM 0.35 CUDA platform."""
 
 import os
 from typing import TYPE_CHECKING
@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 from vllm.logger import init_logger
 from vllm.platforms import PlatformEnum
 from vllm.platforms.cuda import CudaPlatform
+
+from vllm_fl.hardware import has_flag_gems
 
 if TYPE_CHECKING:
     from vllm.config import VllmConfig
@@ -21,6 +23,8 @@ class NvidiaPlatformFL(CudaPlatform):
 
     _enum = PlatformEnum.CUDA
     vendor_name = "nvidia"
+    qwen4_qsa_cls = None
+    requires_aligned_ple = False
     dist_backend = (
         "flagcx" if "FLAGCX_PATH" in os.environ else CudaPlatform.dist_backend
     )
@@ -46,9 +50,11 @@ class NvidiaPlatformFL(CudaPlatform):
                     "Disabling fuse_allreduce_rms to preserve the selected "
                     "FlagCX communication backend."
                 )
-        vllm_config.parallel_config.worker_cls = (
-            "vllm_fl.worker.nvidia_worker.NvidiaWorkerFL"
-        )
+        # The FL worker installs FlagGems hooks. Otherwise keep CUDA's worker.
+        if has_flag_gems():
+            vllm_config.parallel_config.worker_cls = (
+                "vllm_fl.worker.nvidia_worker.NvidiaWorkerFL"
+            )
 
     @classmethod
     def get_device_communicator_cls(cls) -> str:

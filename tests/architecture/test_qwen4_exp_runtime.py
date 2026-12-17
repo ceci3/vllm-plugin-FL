@@ -3,6 +3,7 @@
 
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import torch
 
@@ -40,6 +41,24 @@ class TestQSAStorage(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "QSA layer 3"):
                 validate_qsa_buffer(invalid, self.engine, self.config, 3)
+
+
+class TestOpSelection(unittest.TestCase):
+    def test_policy_changes_provider_without_rebinding_layers(self):
+        from vllm_fl.dispatch import OpManager, with_preference
+        from vllm_fl.dispatch import qwen4
+
+        manager = OpManager()
+        name = "fl_qwen4_hc_gate_mix"
+        with (
+            patch("vllm_fl.dispatch.builtin_ops.register_builtins", qwen4.register_builtins),
+            patch.object(qwen4, "find_spec", return_value=object()),
+            with_preference("flagos"),
+        ):
+            self.assertEqual(manager.get_selected_impl_id(name), "flagos.qwen4")
+            with with_preference("reference"):
+                self.assertEqual(manager.get_selected_impl_id(name), "upstream.vllm")
+            self.assertEqual(manager.get_selected_impl_id(name), "flagos.qwen4")
 
 
 class TestFakeKernels(unittest.TestCase):

@@ -94,6 +94,12 @@ class PlatformFL(Platform):
     # silently fall back to UnspecifiedPlatform (device_type "", no
     # vendor_name) instead of ever using this plugin.
     vendor_name = device_info.vendor_name or _env_vendor_name()
+    # QSA on T-Head uses its own cache layout and request metadata.
+    qwen4_qsa_cls = (
+        "vllm_fl.models.qwen4_exp.thead_qsa.Qwen4ExpQSAAttention"
+        if vendor_name == "thead" else None
+    )
+    requires_aligned_ple = vendor_name == "thead"
     # Resolve device_type once and reuse the result below. An empty probe must
     # never overwrite the static VENDOR_DEVICE_MAP entry resolved here.
     device_type = _safe_device_type(device_info, vendor_name)

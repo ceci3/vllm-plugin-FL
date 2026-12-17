@@ -23,7 +23,7 @@ def configure_bf16_cache(vllm_config) -> None:
 
 
 def configure_bf16_weights(vllm_config) -> None:
-    if getattr(current_platform, "vendor_name", None) != "thead" or current_platform.supports_fp8():
+    if current_platform.supports_fp8():
         return
     quant_config = vllm_config.quant_config
     if quant_config is None or quant_config.get_name() != "fp8":

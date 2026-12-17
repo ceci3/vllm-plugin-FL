@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 import unittest
+from unittest.mock import patch
 from types import SimpleNamespace
 
 from vllm_fl.components.layers import Backend, ComponentFactory, LayerSpec
-from vllm_fl.hardware import platform_vendor
 from vllm_fl.models.qwen4_exp.components import FACTORY
 from vllm_fl.models.qwen4_exp.spec import layer_spec
 
@@ -13,18 +13,10 @@ class TestLayerBinding(unittest.TestCase):
         config = SimpleNamespace(ple_layer_ids=[5, 1, 5], indexer_n_heads=heads)
         return layer_spec(config, index, kind, {"qwen_sparse_attention"})
 
-    def test_platform_vendor(self):
-        platform = SimpleNamespace(is_cuda=lambda: True, device_type="cuda")
-        self.assertEqual(platform_vendor(platform), "nvidia")
-        platform.vendor_name = "thead"
-        self.assertEqual(platform_vendor(platform), "thead")
-        with self.assertRaisesRegex(ValueError, "cpu"):
-            platform_vendor(SimpleNamespace(is_cuda=lambda: False, device_type="cpu"))
-
     def test_ple_ordinal(self):
         self.assertEqual(self.spec().ple_index, 0)
         self.assertEqual(self.spec(4).ple_index, 1)
-        self.assertNotIn("ple", FACTORY.bind(self.spec(1), "nvidia"))
+        self.assertNotIn("ple", FACTORY.bind(self.spec(1)))
 
     def test_gdn_precedes_indexer(self):
         self.assertEqual(self.spec(1, "linear_attention").attention, "gdn")
@@ -35,20 +27,24 @@ class TestLayerBinding(unittest.TestCase):
     def test_mtp_explicit_type(self):
         self.assertEqual(self.spec(80).components(), ("qsa", "moe", "ihc"))
 
-    def test_override_is_local_to_qsa(self):
-        default = FACTORY.bind(self.spec(), "nvidia")
-        vendor = FACTORY.bind(self.spec(), "thead")
-        self.assertEqual(default.pop("qsa").name, "upstream.qsa")
-        self.assertEqual(vendor.pop("qsa").name, "thead.qsa")
-        self.assertEqual(default, vendor)
+    def test_qsa_override_only_changes_the_attention_class(self):
+        bound = FACTORY.bind(self.spec())
+        with (
+            patch("vllm.platforms.current_platform") as platform,
+            patch("vllm.utils.import_utils.resolve_obj_by_qualname") as resolve,
+        ):
+            platform.qwen4_qsa_cls = "example.CustomQSA"
+            self.assertIs(bound["qsa"].load(), resolve.return_value)
+            resolve.assert_called_once_with("example.CustomQSA")
+        self.assertEqual(bound["moe"].name, "upstream.moe")
 
     def test_indexed_attention_and_mega_moe(self):
         config = SimpleNamespace(ple_layer_ids=[], indexer_n_heads=4)
         spec = layer_spec(
             config, 3, "indexed_attention", {"indexed_attention"}, mega_moe=True
         )
-        bound = FACTORY.bind(spec, "nvidia")
-        self.assertEqual(bound["qsa"].name, "upstream.qsa")
+        bound = FACTORY.bind(spec)
+        self.assertEqual(bound["qsa"].name, "qsa")
         self.assertEqual(bound["mega_moe"].name, "upstream.mega_moe")
         self.assertNotIn("moe", bound)
 
@@ -58,7 +54,7 @@ class TestLayerBinding(unittest.TestCase):
 
     def test_missing_backend(self):
         with self.assertRaisesRegex(ValueError, "Layer 7: no csa backend"):
-            FACTORY.bind(LayerSpec(7, "csa", "moe", "ihc"), "nvidia")
+            FACTORY.bind(LayerSpec(7, "csa", "moe", "ihc"))
 
     def test_duplicate_registration(self):
         backend = Backend("qsa", "test", lambda: object)

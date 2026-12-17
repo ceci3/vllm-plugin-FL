@@ -1,32 +1,43 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check that native CUDA registration does not initialize other FL backends."""
+"""FL plugin entry and upstream CUDA compatibility."""
 
 import os
 import unittest
 from unittest.mock import patch
 
 import vllm_fl
+from vllm_fl.hardware import detect_vendor
 
 
-class TestNativeRegistration(unittest.TestCase):
-    @patch.dict(os.environ, VLLM_FL_NATIVE_QWEN4="1")
-    def test_reuse_platform(self):
-        with patch.object(vllm_fl, "_init_vendor_device") as init:
-            self.assertIsNone(vllm_fl.register())
-            init.assert_not_called()
+class TestPlatformRegistration(unittest.TestCase):
+    def test_cuda_discovery_without_flag_gems(self):
+        with (
+            patch.dict(os.environ, GEMS_VENDOR=""),
+            patch("vllm_fl.utils.DeviceInfo",
+                  side_effect=ModuleNotFoundError(name="flag_gems")),
+            patch("vllm.platforms.cuda_platform_plugin", return_value="cuda"),
+            patch.object(vllm_fl, "_arm_cpu_platform", return_value=None),
+        ):
+            self.assertEqual(vllm_fl.register(), "vllm_fl.nvidia_platform.NvidiaPlatformFL")
 
-    @patch.dict(os.environ, VLLM_FL_NATIVE_QWEN4="1")
+    def test_explicit_target_cannot_fall_back_to_cuda(self):
+        with (
+            patch.dict(os.environ, GEMS_VENDOR="thead"),
+            patch("vllm_fl.utils.DeviceInfo",
+                  side_effect=ModuleNotFoundError(name="flag_gems")),
+            self.assertRaises(ModuleNotFoundError),
+        ):
+            detect_vendor()
+
     def test_model_scope(self):
         with (
             patch("vllm.platforms.current_platform") as platform,
+            patch("vllm_fl.hardware.has_flag_gems", return_value=False),
             patch.object(vllm_fl, "_register_qwen4_exp") as register,
             patch.object(vllm_fl, "_register_flagcx_connector") as connector,
+            patch("vllm_fl.patches.minicpmo_audio.patch_minicpmo_audio_budget"),
         ):
-            platform.is_cuda.return_value = False
-            with self.assertRaisesRegex(RuntimeError, "native NVIDIA CUDA"):
-                vllm_fl.register_model()
-            register.assert_not_called()
-            platform.is_cuda.return_value = True
+            platform.vendor_name = "nvidia"
             vllm_fl.register_model()
             register.assert_called_once_with()
-            connector.assert_not_called()
+            connector.assert_called_once_with()

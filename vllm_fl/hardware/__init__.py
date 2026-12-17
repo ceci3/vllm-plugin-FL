@@ -1,11 +1,27 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Use the platform already selected by vLLM for component selection."""
+"""Platform discovery before vLLM initializes current_platform."""
+
+from importlib.util import find_spec
 
 
-def platform_vendor(platform) -> str:
-    vendor = getattr(platform, "vendor_name", None)
-    if vendor:
-        return vendor
-    if platform.is_cuda():
+def has_flag_gems() -> bool:
+    return find_spec("flag_gems") is not None
+
+
+def detect_vendor() -> str:
+    from vllm_fl.utils import DeviceInfo
+
+    try:
+        return DeviceInfo().vendor_name
+    except ModuleNotFoundError as exc:
+        from vllm_fl.utils import _env_vendor_name
+
+        # Only a missing optional package permits native CUDA discovery.
+        # Never mask a broken installation or an explicit accelerator choice.
+        if exc.name != "flag_gems" or _env_vendor_name() not in ("", "nvidia"):
+            raise
+        from vllm.platforms import cuda_platform_plugin
+
+        if not cuda_platform_plugin():
+            raise
         return "nvidia"
-    raise ValueError(f"Unknown FL hardware vendor for {platform.device_type}")

@@ -134,6 +134,10 @@ def register_builtins(registry: OpRegistry) -> None:
     Args:
         registry: Registry to register into
     """
+    from . import qwen4
+
+    qwen4.register_builtins(registry)
+
     # Register FlagGems (DEFAULT) implementations
     try:
         from .backends.flaggems.register_ops import register_builtins as register_flaggems

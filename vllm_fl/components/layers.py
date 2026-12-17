@@ -29,40 +29,34 @@ class Backend:
     component: str
     name: str
     load: Callable[[], type]
-    vendor: Optional[str] = None
 
 
 class ComponentFactory:
-    """A model-local catalog. Vendor overrides take precedence over defaults."""
+    """Load the components required by a layer from its model catalog."""
 
     def __init__(self, backends: Iterable[Backend]):
         self._entries = {}
         for backend in backends:
-            key = (backend.component, backend.vendor)
+            key = backend.component
             if key in self._entries:
                 raise ValueError(f"Duplicate backend for {key}")
             self._entries[key] = backend
 
-    def bind(self, spec: LayerSpec, vendor: str) -> dict[str, Backend]:
+    def bind(self, spec: LayerSpec) -> dict[str, Backend]:
         bindings = {}
         for component in spec.components():
-            entry = self._entries.get((component, vendor))
+            entry = self._entries.get(component)
             if entry is None:
-                entry = self._entries.get((component, None))
-            if entry is None:
-                raise ValueError(
-                    f"Layer {spec.index}: no {component} backend for {vendor}"
-                )
+                raise ValueError(f"Layer {spec.index}: no {component} backend")
             bindings[component] = entry
         return bindings
 
-    def build(self, spec: LayerSpec, vendor: str) -> dict[str, type]:
+    def build(self, spec: LayerSpec) -> dict[str, type]:
         """Load only selected implementations, once at layer construction."""
-        bindings = self.bind(spec, vendor)
+        bindings = self.bind(spec)
         logger.debug(
-            "FL layer=%d vendor=%s backends=%s",
+            "FL layer=%d backends=%s",
             spec.index,
-            vendor,
             [entry.name for entry in bindings.values()],
         )
         return {key: entry.load() for key, entry in bindings.items()}
