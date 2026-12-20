@@ -7,7 +7,11 @@ FL dispatch and FlagGems on top of the upstream GPU worker.
 
 ## Tested environment
 
-The H100 prototype uses vLLM 0.35.0, Torch 2.14 CUDA 13.0 and upstream
+The plugin does not pin vLLM. Use a build that provides the Qwen4Exp
+model, kernels and cache helpers used by this example. The container
+script reuses an installed vLLM. Run the smoke test after upgrades.
+
+The H100 run used vLLM 0.35.0, Torch 2.14 CUDA 13.0 and upstream
 Triton 3.8.0. The following source checkouts are installed in the test
 environment under /workspace.
 

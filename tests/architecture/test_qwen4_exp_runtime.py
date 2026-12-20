@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Run in a vLLM 0.35 environment with no model checkpoint required."""
+"""Exercise the installed Qwen4Exp runtime without a model checkpoint."""
 
 import unittest
 from types import SimpleNamespace

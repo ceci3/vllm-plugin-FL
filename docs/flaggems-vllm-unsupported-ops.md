@@ -2,7 +2,7 @@
 
 This inventory targets FlagGems-vllm **v0.2.0**, commit
 `b5c2c2249319277ccda4d41aa0f65164bd9b2a19`. It was inherited from the vLLM
-0.28 adaptation; NVIDIA now uses the full official vLLM 0.32 CUDA distribution.
+0.28 adaptation. NVIDIA uses the full CUDA distribution of vLLM.
 An existing export is substituted only when it preserves the current call
 contract. The entries below retain their original providers. Missing interface requests are tracked in
 [FlagGems-vllm #932](https://github.com/flagos-ai/FlagGems-vllm/issues/932).

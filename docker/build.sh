@@ -28,7 +28,7 @@ PYTHON_VERSION="${PYTHON_VERSION:-3.12}"
 UV_VERSION="${UV_VERSION:-0.7.12}"
 CUDA_VERSION="${CUDA_VERSION:-12.8.1}"
 UBUNTU_VERSION="${UBUNTU_VERSION:-22.04}"
-VLLM_VERSION="${VLLM_VERSION:-0.19.0}"
+VLLM_VERSION="${VLLM_VERSION:-}"
 CANN_VERSION="${CANN_VERSION:-8.5.1}"
 CANN_CHIP="${CANN_CHIP:-910b}"
 METAX_BASE_IMAGE="${METAX_BASE_IMAGE:-harbor.baai.ac.cn/flagos-dev/vllm-plugin-fl:vllm-metax-0.20.0-maca.ai3.7.0.107-torch2.8-py312-ubuntu22.04-amd64}"
@@ -120,7 +120,7 @@ OPTIONS:
 VERSIONS (override via environment variables):
     PYTHON_VERSION       Python version (default: ${PYTHON_VERSION})
     UV_VERSION           uv version (default: ${UV_VERSION})
-    VLLM_VERSION         vLLM version (default: ${VLLM_VERSION})
+    VLLM_VERSION         Optional CUDA dev/release vLLM version
     UBUNTU_VERSION       Ubuntu version (default: ${UBUNTU_VERSION})
   CUDA:
     CUDA_VERSION         CUDA version (default: ${CUDA_VERSION})
@@ -281,8 +281,7 @@ fi
 BUILD_ARGS=()
 
 if [[ "${PLATFORM}" == "cuda" && "${TARGET}" == "ci" ]]; then
-    # The CI recipe preserves the official 0.32 CUDA stack. Other CUDA targets
-    # retain their existing toolkit-based Dockerfile and version defaults.
+    # The CI recipe preserves the official 0.32 CUDA stack.
     VLLM_VERSION="0.32.0"
     BUILD_CONTEXT="${SCRIPT_DIR}/.."
     if [[ "${IMAGE_NAME}" == "harbor.baai.ac.cn/flagscale/vllm-plugin-fl" ]]; then
@@ -509,7 +508,7 @@ if [[ "${PLATFORM}" != "ascend" && ! ( "${PLATFORM}" == "cuda" && "${TARGET}" ==
     msg "  Ubuntu:         ${UBUNTU_VERSION}"
     msg "  Python:         ${PYTHON_VERSION}"
 fi
-msg "  vLLM:           ${VLLM_VERSION}"
+msg "  vLLM:           ${VLLM_VERSION:-resolved by uv}"
 msg ""
 
 docker_build() {

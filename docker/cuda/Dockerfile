@@ -20,7 +20,7 @@ FROM nvcr.io/nvidia/cuda:${CUDA_VERSION}-devel-ubuntu${UBUNTU_VERSION} AS base
 
 ARG PYTHON_VERSION=3.12
 ARG UV_VERSION=0.12.6
-ARG VLLM_VERSION=0.24.0
+ARG VLLM_VERSION
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -71,13 +71,12 @@ FROM base AS dev
 
 ARG INDEX_URL
 ARG EXTRA_INDEX_URL
-ARG VLLM_VERSION=0.24.0
 
 # Install vLLM
 RUN uv pip install --system --break-system-packages \
         ${INDEX_URL:+--index-url ${INDEX_URL}} \
         ${EXTRA_INDEX_URL:+--extra-index-url ${EXTRA_INDEX_URL}} \
-        "vllm==${VLLM_VERSION}"
+        "vllm${VLLM_VERSION:+==${VLLM_VERSION}}"
 
 # Install dev tools
 RUN uv pip install --system --break-system-packages \
@@ -94,13 +93,12 @@ FROM base AS ci
 
 ARG INDEX_URL
 ARG EXTRA_INDEX_URL
-ARG VLLM_VERSION=0.24.0
 
 # Install vLLM
 RUN uv pip install --system --break-system-packages \
         ${INDEX_URL:+--index-url ${INDEX_URL}} \
         ${EXTRA_INDEX_URL:+--extra-index-url ${EXTRA_INDEX_URL}} \
-        "vllm[audio]==${VLLM_VERSION}"
+        "vllm[audio]${VLLM_VERSION:+==${VLLM_VERSION}}"
 
 # Install dev/test tools
 RUN uv pip install --system --break-system-packages \
@@ -140,13 +138,12 @@ FROM base AS release
 
 ARG INDEX_URL
 ARG EXTRA_INDEX_URL
-ARG VLLM_VERSION=0.24.0
 
 # Install vLLM
 RUN uv pip install --system --break-system-packages \
         ${INDEX_URL:+--index-url ${INDEX_URL}} \
         ${EXTRA_INDEX_URL:+--extra-index-url ${EXTRA_INDEX_URL}} \
-        "vllm==${VLLM_VERSION}"
+        "vllm${VLLM_VERSION:+==${VLLM_VERSION}}"
 
 WORKDIR /workspace
 

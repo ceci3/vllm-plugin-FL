@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Upgrade only the dedicated container. For offline use, stage the complete
-# compatible wheel set under /workspace/wheels inside the container first.
+# Reuse the container stack. Optional offline wheels go in /workspace/wheels.
 set -euo pipefail
 name=lms_refactor
 src=/workspace/vllm-plugin-FL
-version=0.35.0
 cd "$(dirname "$0")/../.."
 
 if ! docker container inspect "$name" >/dev/null 2>&1; then
@@ -35,21 +33,23 @@ if [[ -z "$(docker exec "$name" ls -A "$src")" ]]; then
     fi
 fi
 
-docker exec -i -w "$src" "$name" bash -se -- "$version" <<'CONTAINER'
+docker exec -i -w "$src" "$name" bash -se <<'CONTAINER'
 set -euo pipefail
-python3 -c 'import sys; assert (3, 11) <= sys.version_info[:2] < (3, 14), sys.version'
-args=()
-if [[ -d /workspace/wheels ]]; then
-    args=(--no-index --find-links=/workspace/wheels)
+if [[ -f /workspace/fl-env/bin/activate ]]; then
+    source /workspace/fl-env/bin/activate
 fi
-python3 -m pip install --upgrade --only-binary=:all: "${args[@]}" "vllm==$1"
+python3 -c 'import sys; assert (3, 11) <= sys.version_info[:2] < (3, 14), sys.version'
+if ! python3 -m pip show vllm >/dev/null; then
+    if [[ -d /workspace/wheels ]]; then
+        export PIP_NO_INDEX=1 PIP_FIND_LINKS=/workspace/wheels
+    fi
+    python3 -m pip install --only-binary=:all: vllm
+fi
 python3 -m pip check
-python3 - "$1" <<'PY'
-import sys
+python3 - <<'PY'
 import torch
 import vllm
 
-assert vllm.__version__.split("+")[0] == sys.argv[1], vllm.__version__
 assert "H100" in torch.cuda.get_device_name(0)
 x = torch.arange(16, device="cuda")
 assert x.sum().item() == 120

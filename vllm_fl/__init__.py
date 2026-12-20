@@ -405,7 +405,7 @@ def register_model():
         install_worker_cleanup()
 
     if vendor_name != "nvidia":
-        # NVIDIA's native vLLM 0.32 already preserves packed GDN beta precision.
+        # The native CUDA path preserves packed GDN beta precision.
         _register_gdn_packed_decode_patch()
 
     if vendor_name == "nvidia":

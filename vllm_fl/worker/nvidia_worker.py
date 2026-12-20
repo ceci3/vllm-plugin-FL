@@ -1,6 +1,6 @@
 # Copyright (c) 2026 BAAI. All rights reserved.
 
-"""FL runtime hooks around the native vLLM v0.32 NVIDIA worker.
+"""FL runtime hooks around the native vLLM NVIDIA worker.
 
 Keep this module independent of the copied multi-vendor worker so NVIDIA
 inherits upstream worker and model-runner changes without legacy imports.
@@ -64,13 +64,7 @@ def _call_native_worker_with_managed_inference(
 
 
 class NvidiaWorkerFL(NativeGPUWorker):
-    """Thin FL wrapper around vLLM's target-version NVIDIA worker.
-
-    NVIDIA inherits the upstream v0.32 GPU worker and V1/V2 model runners;
-    the plugin only installs its dispatch hooks before model construction.
-    Keeping this as a delegating wrapper prevents the plugin worker from
-    drifting from upstream CUDA behavior in future vLLM releases.
-    """
+    """Install FL hooks while retaining the upstream GPU worker and runners."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

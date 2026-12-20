@@ -1,6 +1,6 @@
 # Copyright (c) 2025 BAAI. All rights reserved.
 
-"""Runner-selection contracts for vLLM 0.32.0."""
+"""Runner-selection contracts for vLLM."""
 
 from types import SimpleNamespace
 

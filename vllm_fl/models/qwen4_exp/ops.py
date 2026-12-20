@@ -53,8 +53,7 @@ def _ple_gate(
     )
 
 
-# vLLM 0.35 no longer exports the private fake tensor functions. Keep
-# tracing independent of both the selected provider and the CUDA kernels.
+# Keep tracing independent of private upstream helpers and device kernels.
 def _norm_meta(x, weight, eps, groups):
     return x.new_empty(x.shape)
 
