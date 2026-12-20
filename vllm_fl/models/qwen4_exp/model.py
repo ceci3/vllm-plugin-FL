@@ -51,6 +51,7 @@ from vllm.multimodal import MULTIMODAL_REGISTRY
 from vllm.platforms import current_platform
 from vllm.tokenizers.registry import cached_tokenizer_from_config
 
+from vllm_fl.dispatch.qwen4 import bind_component_ops
 from vllm_fl.resources import SharedBuffer
 
 from .components import FACTORY
@@ -141,6 +142,8 @@ class Qwen4ExpDecoderLayer(upstream.Qwen4ExpDecoderLayer):
                 prefix=f"{prefix}.mlp",
                 reduce_results=reduce_results,
             )
+
+        bind_component_ops(self.mlp)
 
         hc_config = HyperConnectionConfig(
             hc_count=config.hc_count,

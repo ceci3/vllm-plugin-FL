@@ -131,7 +131,64 @@ def _ple_gate(
     return ple.ple_gate(key, value, hidden, norm_key, norm_query, norm_conv, eps)
 
 
+def bind_component_ops(mlp):
+    """Install CUDA consumer bindings before vLLM builds the expert kernel."""
+    from vllm.platforms import current_platform
+
+    from vllm_fl.utils import use_flaggems
+
+    if current_platform.is_cuda() and use_flaggems():
+        from .bindings import bind_experts, bind_qwen4_ops
+
+        bind_qwen4_ops()
+        bind_experts(mlp)
+
+
+def _prepare(*args, **kwargs):
+    try:
+        from flaggems_vllm.ops.qwen4.qsa_prepare import _qsa_prepare_uncached
+    except ImportError:
+        return _native("qsa_prepare", *args, **kwargs)
+
+    # The cached launcher retains the per-step QKV and cache tensors by id.
+    return _qsa_prepare_uncached(*args, **kwargs)[:2]
+
+
+def _store_cache_rows(*args, **kwargs):
+    import flaggems_vllm
+
+    return flaggems_vllm.qsa_store_cache_rows(*args, **kwargs)
+
+
+def _conv(name, *args, **kwargs):
+    import flaggems_vllm
+    from vllm.v1.attention.backends.utils import NULL_BLOCK_ID
+
+    kwargs.setdefault("null_block_id", NULL_BLOCK_ID)
+    kernel = getattr(flaggems_vllm, name, None)
+    if kernel is None:
+        return _native(name, *args, **kwargs)
+    result = kernel(*args, **kwargs)
+    if name == "causal_conv1d_update":
+        # Without an explicit out, vLLM updates the packed input in place.
+        return args[0].copy_(result)
+    return result
+
+
 def _native(name, *args, **kwargs):
+    if name == "qsa_store_cache_rows":
+        from .bindings import native_store
+
+        return native_store(*args, **kwargs)
+    if name == "qsa_prepare":
+        from vllm.models.qwen4_exp.nvidia.ops.qsa_prepare import qsa_prepare
+
+        return qsa_prepare(*args, **kwargs)
+    if name.startswith("causal_conv1d"):
+        from vllm.model_executor.layers.mamba.ops import causal_conv1d
+
+        return getattr(causal_conv1d, name)(*args, **kwargs)
+
     # OpManager also initializes for other models and CPU-only installs.
     if name == "ple_gate":
         from vllm.models.qwen4_exp.common.ops import ple
@@ -150,6 +207,10 @@ def register_builtins(registry):
         ("hc_combine", _hc_combine),
         ("hc_combine_norm", _hc_combine_norm),
         ("ple_gate", _ple_gate),
+        ("qsa_prepare", _prepare),
+        ("qsa_store_cache_rows", _store_cache_rows),
+        ("causal_conv1d_fn", partial(_conv, "causal_conv1d_fn")),
+        ("causal_conv1d_update", partial(_conv, "causal_conv1d_update")),
     ):
         op = f"fl_qwen4_{name}"
         native = partial(_native, "grouped_gemma_rmsnorm" if name == "grouped_norm" else name)
@@ -159,6 +220,13 @@ def register_builtins(registry):
                 priority=BackendPriority.REFERENCE,
             )
         )
+        if name.startswith(("qsa_", "causal_conv1d")):
+            registry.register_impl(
+                OpImpl(
+                    op, "vendor.cuda", BackendImplKind.VENDOR, native,
+                    vendor="cuda", priority=BackendPriority.VENDOR,
+                )
+            )
         if available:
             registry.register_impl(
                 OpImpl(

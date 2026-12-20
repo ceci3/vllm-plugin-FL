@@ -67,3 +67,30 @@ the FlagGems HC kernel during generation. With two ranks it also requires
 actual FlagCX all-reduce calls. Each of two prompts generates three tokens.
 This checks execution and token bounds only. It does not measure accuracy
 on a checkpoint, MTP decoding or performance.
+
+## QSA, GDN and MoE dispatch
+
+On CUDA with FlagGems enabled, constructing the FL decoder binds the Qwen4
+indexer, Qwen GDN convolution and softmax router functions once per worker
+process. Any other users of those module functions in the same process see
+the same bindings. The MoE reduction override applies only to layers whose
+expert class is the upstream TritonExperts. No component forward is copied.
+
+| OpManager key | FlagGems path | Upstream path |
+| --- | --- | --- |
+| `fl_qwen4_qsa_prepare` | Fused BF16 preparation without caching step tensors | FP8 main cache |
+| `fl_qwen4_qsa_store_cache_rows` | Standalone BF16 indexer writes | Other cache types |
+| `fl_qwen4_causal_conv1d_fn` | Standalone BF16 prefill | Existing fused prefill |
+| `fl_qwen4_causal_conv1d_update` | BF16 single-step updates | Speculation, explicit output buffers |
+| `topk_softmax` | Dense, unmasked routing with at most 32 selections and 1024 experts | Masked routing |
+| `moe_sum` | Ordinary Triton expert reduction | Expert maps |
+
+Use `op_backends` to order providers per key. The CUDA provider calls the
+original operation. Stateful calls resolve before launch and do not retry a
+failed write. QSA sparse attention, GDN recurrence and both expert GEMMs
+remain upstream. Run the following additional check to cover unfused QSA
+writes, width-three convolution and routing without padding masks.
+
+```bash
+python examples/qwen4_native_smoke.py --unfused
+```

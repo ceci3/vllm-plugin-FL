@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """One or two H100s via the FL plugin. Uses synthetic weights, no downloads."""
 
-from contextlib import ExitStack
+import argparse
 import os
 import tempfile
+from contextlib import ExitStack
+from importlib import import_module
 from unittest.mock import patch
 
 
@@ -32,6 +34,11 @@ def check_model(model):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--unfused", action="store_true", help="Exercise standalone kernels")
+    unfused = parser.parse_args().unfused
+    if unfused:
+        os.environ["VLLM_MOE_SKIP_PADDING"] = "0"
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["VLLM_USE_FLASHINFER_SAMPLER"] = "0"
     # Inspect the live model without serializing callables across processes.
@@ -50,12 +57,19 @@ def main():
         indexer_n_heads=8,
         indexer_kv_heads=1,
         indexer_head_dim=128,
+        # Upstream fuses QSA for 64 rotary dimensions and GDN for width 4.
+        rope_parameters={
+            "rope_type": "default",
+            "rope_theta": 10000.0,
+            "partial_rotary_factor": 1.0 if unfused else 0.5,
+        },
         # The persistent top-k kernel requires at least 512 compressed entries.
         indexer_budget=2048,
         indexer_compress_ratio=4,
         num_attention_heads=4,
         num_key_value_heads=2,
         head_dim=128,
+        linear_conv_kernel_dim=3 if unfused else 4,
         linear_num_key_heads=4,
         linear_num_value_heads=4,
         num_experts=4,
@@ -92,15 +106,29 @@ def main():
         prompts = [{"prompt_token_ids": [1, 2, 3]}, {"prompt_token_ids": [8, 9]}]
         params = SamplingParams(temperature=0, max_tokens=3, ignore_eos=True)
         import flag_gems
+        import flaggems_vllm as gems
+
         from flaggems_vllm.ops.qwen4 import hyperconnection as hc
         from vllm.distributed import get_tp_group
 
         from vllm_fl.dispatch import get_default_manager
 
+        prepare = import_module("flaggems_vllm.ops.qwen4.qsa_prepare")
         manager = get_default_manager()
         assert flag_gems.all_registered_ops()
         assert manager.get_selected_impl_id("fl_qwen4_hc_gate_mix") == "flagos.qwen4"
         with ExitStack() as stack:
+            kernels = {
+                name: stack.enter_context(patch.object(mod, name, wraps=getattr(mod, name)))
+                for mod, name in (
+                    (prepare, "_qsa_prepare_uncached"),
+                    (gems, "qsa_store_cache_rows"),
+                    (gems, "causal_conv1d_fn"),
+                    (gems, "causal_conv1d_update"),
+                    (gems, "moe_sum"),
+                    (gems, "topk_softmax"),
+                )
+            }
             gate = stack.enter_context(
                 patch.object(hc, "qwen4_hc_gate_reduce", wraps=hc.qwen4_hc_gate_reduce)
             )
@@ -111,6 +139,16 @@ def main():
                     patch.object(cx.flagcx, "flagcxAllReduce", wraps=cx.flagcx.flagcxAllReduce)
                 )
             outputs = llm.generate(prompts, params, use_tqdm=False)
+            print("FlagGems kernels", {k: v.call_count for k, v in kernels.items()})
+            # Upstream fused GDN prefill and masked routing may skip the
+            # standalone prefill convolution and top-k kernels respectively.
+            required = ["causal_conv1d_update", "moe_sum"]
+            if unfused:
+                required.extend(["qsa_store_cache_rows", "causal_conv1d_fn", "topk_softmax"])
+            else:
+                required.append("_qsa_prepare_uncached")
+            for name in required:
+                assert kernels[name].called, name
             assert gate.called
             print("FlagGems HC calls", gate.call_count)
             if tp > 1:
