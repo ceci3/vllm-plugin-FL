@@ -85,6 +85,37 @@ class TestOpManagerBasic:
             vendor="CUDA",
         )
 
+    def test_call_once_checks_each_batch_and_never_replays(self, manager, vendor_impl):
+        from vllm_fl.dispatch import policy_context
+
+        calls = []
+
+        def launch(x):
+            calls.append(x)
+            if x == 3:
+                raise RuntimeError("already wrote state")
+            return x
+
+        manager.registry.register_many([
+            OpImpl(
+                "test_op", "gems", BackendImplKind.DEFAULT, launch,
+                supports=lambda x: x > 0,
+            ),
+            vendor_impl,
+        ])
+        with (
+            patch("vllm_fl.dispatch.builtin_ops.register_builtins"),
+            policy_context(SelectionPolicy(prefer="flagos")),
+        ):
+            assert manager.call_once("test_op", 1) == 1
+            assert manager.get_selected_impl_id("test_op", -1) == "vendor.cuda"
+            assert manager.call_once("test_op", -1) == -3
+            assert manager._called_ops["test_op"] == "vendor.cuda"
+            with pytest.raises(RuntimeError, match="already wrote state"):
+                manager.call_once("test_op", 3)
+            assert manager.call_once("test_op", 2) == 2
+            assert calls == [1, 3, 2]
+
     def test_init_with_custom_registry(self, registry):
         manager = OpManager(registry=registry)
         assert manager.registry is registry

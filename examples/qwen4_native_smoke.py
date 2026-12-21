@@ -146,9 +146,6 @@ def main():
         provider = "vendor.cuda" if args.native else "flagos.qwen4"
         assert manager.get_selected_impl_id("fl_qwen4_hc_gate_mix") == provider
         with ExitStack() as stack:
-            resolved = stack.enter_context(
-                patch.object(manager, "resolve", wraps=manager.resolve)
-            )
             kernels = {
                 name: stack.enter_context(
                     patch.object(mod, name, wraps=getattr(mod, name))
@@ -188,9 +185,9 @@ def main():
                 op = "qsa_prepare" if name == "_qsa_prepare_uncached" else name
                 if op not in ("moe_sum", "topk_softmax"):
                     op = "fl_qwen4_" + op
-                assert any(c.args[0] == op for c in resolved.call_args_list), op
+                assert op in manager._called_ops, op
                 if args.native:
-                    assert manager.get_selected_impl_id(op) == "vendor.cuda", op
+                    assert manager._called_ops[op] == "vendor.cuda", op
                 else:
                     assert kernels[name].called, name
             if args.native:

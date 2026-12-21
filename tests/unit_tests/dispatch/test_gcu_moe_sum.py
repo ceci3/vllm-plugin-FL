@@ -177,3 +177,13 @@ def test_missing_dependency_validator_fails_before_provider(monkeypatch, moe_ada
     _install_providers(monkeypatch, forbidden, forbidden, None)
     with pytest.raises(ImportError):
         moe_adapter.moe_sum_flaggems(_Tensor("gcu", True), _Tensor("gcu", True))
+
+
+def test_metax_selects_official_reduction_before_launch(monkeypatch, moe_adapter):
+    calls = []
+    _install_providers(
+        monkeypatch, lambda *_: calls.append("official"), lambda *_: calls.append("fused"), None
+    )
+    sys.modules["flag_gems"].vendor_name = "metax"
+    moe_adapter.moe_sum_flaggems(_Tensor("cuda", True), _Tensor("cuda", True))
+    assert calls == ["official"]

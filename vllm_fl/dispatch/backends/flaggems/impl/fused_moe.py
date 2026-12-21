@@ -4,12 +4,13 @@
 FlagGems fused moe operator implementations.
 """
 
+from functools import cache
+from inspect import signature
+
 import torch
-from vllm.logger import init_logger
+
 from vllm.triton_utils import triton
 from vllm.utils.math_utils import round_up
-
-logger = init_logger(__name__)
 
 
 def moe_align_block_size_flaggems(
@@ -61,6 +62,21 @@ def moe_align_block_size_flaggems(
     return sorted_ids, expert_ids, num_tokens_post_pad
 
 
+@cache
+def _legacy_topk(kernel):
+    """Detect the four-argument API without retrying a failed in-place kernel."""
+    try:
+        sig = signature(kernel)
+    except (TypeError, ValueError):
+        return False
+    try:
+        sig.bind(None, None, None, None, False)
+    except TypeError:
+        sig.bind(None, None, None, None)
+        return True
+    return False
+
+
 def topk_softmax_flaggems(
     topk_weights, topk_indices, token_expert_indices, gating_output, renormalize=False
 ):
@@ -71,17 +87,11 @@ def topk_softmax_flaggems(
     # numerically correct, so normalize its selected weights with PyTorch.
     normalize_after_kernel = renormalize and gating_output.device.type == "npu"
     kernel_renormalize = renormalize and not normalize_after_kernel
-    try:
-        topk_softmax(
-            topk_weights,
-            topk_indices,
-            token_expert_indices,
-            gating_output,
-            kernel_renormalize,
-        )
-    except TypeError:
+    if _legacy_topk(topk_softmax):
         topk_softmax(topk_weights, topk_indices, token_expert_indices, gating_output)
         normalize_after_kernel = renormalize
+    else:
+        topk_softmax(topk_weights, topk_indices, token_expert_indices, gating_output, kernel_renormalize)
     if normalize_after_kernel:
         denominator = topk_weights.sum(dim=-1, keepdim=True)
         topk_weights = topk_weights / torch.where(
@@ -177,25 +187,11 @@ def moe_sum_flaggems(inp, out):
         moe_sum(inp, out)
         return
 
-    try:
-        from flaggems_vllm import moe_sum
+    import flag_gems
 
-        moe_sum(inp, out)
-        return
-    except Exception:
-        # MetaX C550: flaggems-vllm ships no working moe_sum kernel for MACA,
-        # so dispatch reports "All implementations for op='moe_sum' have
-        # failed". The upstream flag_gems kernel is the validated path on this
-        # vendor; keep the failure visible everywhere else.
-        import flag_gems
+    # MACA uses the validated FlagGems reduction directly. Never retry a write.
+    if str(getattr(flag_gems, "vendor_name", "")).lower() == "metax":
+        return flag_gems.moe_sum(inp, out)
+    from flaggems_vllm import moe_sum
 
-        if str(getattr(flag_gems, "vendor_name", "")).lower() != "metax":
-            raise
-        logger.debug(
-            "flaggems_vllm.moe_sum failed on MetaX; falling back to flag_gems",
-            exc_info=True,
-        )
-
-    from flag_gems import moe_sum as flag_gems_moe_sum
-
-    flag_gems_moe_sum(inp, out)
+    return moe_sum(inp, out)

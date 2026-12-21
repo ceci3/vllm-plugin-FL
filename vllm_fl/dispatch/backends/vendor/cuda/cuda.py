@@ -196,9 +196,13 @@ class CudaBackend(Backend):
             ignore_invalid_experts,
         )
 
-    def moe_sum(self, inp, out):
+    def moe_sum(self, inp, out, *, topk_ids=None, expert_map=None):
         from .impl.fused_moe import moe_sum_cuda
 
+        if expert_map is not None:
+            from vllm._custom_ops import moe_sum
+
+            return moe_sum(inp, out, topk_ids, expert_map)
         moe_sum_cuda(inp, out)
 
     def topk_softmax(
@@ -208,8 +212,17 @@ class CudaBackend(Backend):
         token_expert_indices,
         gating_output,
         renormalize=False,
+        *,
+        is_padding=None,
     ):
         from .impl.fused_moe import topk_softmax_cuda
+
+        if is_padding is not None:
+            from vllm._custom_ops import topk_softmax
+
+            topk_softmax(topk_weights, topk_indices, token_expert_indices,
+                         gating_output, renormalize, is_padding=is_padding)
+            return topk_weights, topk_indices
 
         return topk_softmax_cuda(
             topk_weights, topk_indices, token_expert_indices, gating_output, renormalize

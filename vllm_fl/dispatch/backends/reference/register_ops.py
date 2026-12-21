@@ -86,6 +86,9 @@ def register_builtins(registry) -> None:
                 impl_id="reference.torch",
                 kind=BackendImplKind.REFERENCE,
                 fn=_bind_is_available(fn, is_avail),
+                # Padding masks and expert maps require the native MoE ABI.
+                supports=(lambda *args, **kw: "is_padding" not in kw and "expert_map" not in kw)
+                if op_name in ("topk_softmax", "moe_sum") else None,
                 vendor=None,
                 priority=BackendPriority.REFERENCE,
             )

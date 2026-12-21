@@ -42,7 +42,7 @@ def test_topk_softmax_supports_legacy_signature(monkeypatch):
     torch.testing.assert_close(indices, torch.tensor([[1, 2]], dtype=torch.int32))
 
 
-@pytest.mark.parametrize("error_type", [RuntimeError, ValueError])
+@pytest.mark.parametrize("error_type", [RuntimeError, ValueError, TypeError])
 def test_topk_softmax_propagates_backend_errors_without_retry(monkeypatch, error_type):
     calls = []
     error = error_type("topk backend failure")

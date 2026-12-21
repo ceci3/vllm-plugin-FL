@@ -133,6 +133,9 @@ def register_builtins(registry) -> None:
             impl_id="default.flagos",
             kind=BackendImplKind.DEFAULT,
             fn=_bind_is_available(backend.moe_sum, is_avail),
+            supports=lambda inp, out, **kw: (
+                not kw and callable(getattr(flaggems_vllm, "moe_sum", None))
+            ),
             vendor=None,
             priority=BackendPriority.DEFAULT,
         ),
@@ -142,6 +145,11 @@ def register_builtins(registry) -> None:
             impl_id="default.flagos",
             kind=BackendImplKind.DEFAULT,
             fn=_bind_is_available(backend.topk_softmax, is_avail),
+            supports=lambda weights, ids, rows, logits, renormalize=False, **kw: (
+                not kw and weights.shape[1] <= 32 and logits.shape[1] <= 1024
+                and logits.is_contiguous()
+                and callable(getattr(flaggems_vllm, "topk_softmax", None))
+            ),
             vendor=None,
             priority=BackendPriority.DEFAULT,
         ),

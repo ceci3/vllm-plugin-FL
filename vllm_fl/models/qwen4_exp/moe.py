@@ -10,7 +10,12 @@ from vllm.model_executor.layers.fused_moe.router.fused_topk_router import (
 )
 from vllm.models.qwen4_exp.nvidia.model import Qwen4ExpSparseMoeBlock
 
-from vllm_fl.dispatch.bindings import Qwen4TritonExperts, topk_softmax
+from .ops import moe_sum, topk_softmax
+
+
+class Qwen4TritonExperts(TritonExperts):
+    def moe_sum(self, input, output, topk_ids=None, expert_map=None):
+        return moe_sum(input, output, topk_ids, expert_map)
 
 
 class _SoftmaxRouter(FusedTopKRouter):

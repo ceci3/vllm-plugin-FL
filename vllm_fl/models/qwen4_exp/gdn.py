@@ -4,7 +4,7 @@
 
 from vllm.model_executor.layers.mamba.gdn import qwen_gdn_linear_attn as gdn
 
-from vllm_fl.dispatch.bindings import causal_conv1d_fn, causal_conv1d_update
+from .ops import causal_conv1d_fn, causal_conv1d_update
 
 
 class GDNFL(gdn.QwenGatedDeltaNetAttention):

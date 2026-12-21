@@ -78,9 +78,17 @@ and reuses vLLM's recurrence kernels. The standard softmax router and Triton
 expert reduction belong to the individual MoE layer. Constructing the model
 leaves vLLM module functions unchanged.
 
-OpManager resolves each managed call before launch. Input constraints limit
-the candidates to native providers when necessary. If the per-op order
-excludes those providers, the call fails before a cache or state write.
+All eleven managed calls enter through `models/qwen4_exp/ops.py`.
+`OpManager.call_once` caches the policy order and checks provider support
+against the current inputs before every launch. Missing optional kernels,
+unsupported layouts, padding masks and expert maps can change the selection.
+If no allowed provider supports the inputs, the call fails before a cache or
+state write. A kernel error propagates without a second launch.
+
+`get_selected_impl_id(name)` reports the policy preference. Pass the operator
+arguments as well to preview the input-specific choice. Dispatch logs record
+the selected implementation when it changes.
+
 Fused GDN prefill and speculative batches use upstream orchestration.
 QSA sparse attention, recurrence and expert GEMMs remain upstream.
 

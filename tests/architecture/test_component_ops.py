@@ -11,7 +11,7 @@ import torch
 class TestComponentOps(unittest.TestCase):
     def test_gdn_state(self):
         from vllm_fl.dispatch import with_preference
-        from vllm_fl.dispatch.bindings import causal_conv1d_fn, causal_conv1d_update
+        from vllm_fl.models.qwen4_exp.ops import causal_conv1d_fn, causal_conv1d_update
 
         def rand(*shape):
             return torch.randn(*shape, device="cuda", dtype=torch.bfloat16)
@@ -50,19 +50,20 @@ class TestComponentOps(unittest.TestCase):
             torch.testing.assert_close(actual, expected, atol=tol, rtol=tol)
 
     def test_moe(self):
-        from vllm_fl.dispatch import resolve_op, with_preference
+        from vllm_fl.dispatch import with_preference
+        from vllm_fl.models.qwen4_exp import ops
 
         x = torch.randn(17, 2, 128, device="cuda", dtype=torch.bfloat16)
         logits = torch.rand(17, 8, device="cuda") + torch.arange(8, device="cuda")
         for policy in ("flagos", "vendor"):
             with with_preference(policy):
                 out = torch.empty_like(x[:, 0])
-                resolve_op("moe_sum")(x, out)
+                ops.moe_sum(x, out)
                 torch.testing.assert_close(out, x.sum(dim=1))
                 weights = torch.empty(17, 2, device="cuda")
                 ids = torch.empty_like(weights, dtype=torch.int32)
                 rows = torch.empty_like(ids)
-                resolve_op("topk_softmax")(weights, ids, rows, logits, True)
+                ops.topk_softmax(weights, ids, rows, logits, True)
                 values, indices = logits.topk(2, dim=1)
                 torch.testing.assert_close(weights, values.softmax(dim=1))
                 torch.testing.assert_close(ids.long(), indices)
@@ -77,7 +78,7 @@ class TestComponentOps(unittest.TestCase):
             get_default_manager,
             policy_context,
         )
-        from vllm_fl.dispatch.bindings import store_cache_rows
+        from vllm_fl.models.qwen4_exp.ops import store_cache_rows
 
         policy = SelectionPolicy.from_dict(
             prefer="vendor",
@@ -93,40 +94,74 @@ class TestComponentOps(unittest.TestCase):
             # A policy that excludes native providers must not write an
             # unsupported cache, even when the global preference is vendor.
             cache = torch.zeros(2, device="cuda", dtype=torch.float32)
-            with self.assertRaisesRegex(RuntimeError, "requires a native provider"):
+            with self.assertRaisesRegex(RuntimeError, "No allowed implementation"):
                 store_cache_rows(cache, None, None)
             self.assertFalse(cache.any())
+
+    def test_missing_kernel_is_filtered_before_launch(self):
+        import flaggems_vllm
+
+        from vllm_fl.dispatch import (
+            SelectionPolicy,
+            get_default_manager,
+            policy_context,
+        )
+        from vllm_fl.models.qwen4_exp.ops import store_cache_rows
+
+        cache = torch.zeros(1, 4, 1, 128, device="cuda", dtype=torch.bfloat16)
+        slots = torch.tensor([0], device="cuda")
+        rows = torch.ones(1, 128, device="cuda", dtype=cache.dtype)
+        name = "fl_qwen4_qsa_store_cache_rows"
+        manager = get_default_manager()
+        with patch.object(flaggems_vllm, "qsa_store_cache_rows", None):
+            with policy_context(SelectionPolicy.from_dict(prefer="flagos")):
+                self.assertEqual(
+                    manager.get_selected_impl_id(name, cache, slots, rows),
+                    "vendor.cuda",
+                )
+                store_cache_rows(cache, slots, rows)
+                self.assertEqual(manager._called_ops[name], "vendor.cuda")
+                torch.testing.assert_close(cache[0, 0], rows)
+            with policy_context(
+                SelectionPolicy.from_dict(per_op_order={name: ["flagos"]})
+            ):
+                with self.assertRaisesRegex(RuntimeError, "No allowed implementation"):
+                    store_cache_rows(cache, slots, rows.zero_())
+                self.assertTrue(cache[0, 0].all())
 
     def test_unsupported_inputs_stay_native(self):
         from importlib import import_module
 
+        from vllm import _custom_ops
+        from vllm.model_executor.layers.fused_moe.router import (
+            fused_topk_router as router,
+        )
         from vllm.model_executor.layers.mamba.ops import causal_conv1d as conv
 
-        from vllm_fl.dispatch import bindings as b
+        from vllm_fl.models.qwen4_exp import ops as b
 
         prep = import_module("vllm.models.qwen4_exp.nvidia.ops.qsa_prepare")
 
         x = torch.empty(2, 4, device="cuda", dtype=torch.bfloat16)
         with (
-            patch.object(b, "resolve_op", side_effect=AssertionError),
             patch.object(prep, "qsa_prepare") as prepare,
             patch.object(conv, "causal_conv1d_update") as update,
-            patch.object(b.router, "get_moe_padding_mask", return_value=x),
-            patch.object(b.router, "vllm_topk_softmax") as topk,
-            patch.object(b.TritonExperts, "moe_sum") as reduce,
+            patch.object(router, "get_moe_padding_mask", return_value=x),
+            patch.object(_custom_ops, "topk_softmax") as topk,
+            patch.object(_custom_ops, "moe_sum") as reduce,
         ):
             b.qsa_prepare(main_kv_cache=x.view(torch.float8_e4m3fn), main_qkv=x)
             b.causal_conv1d_update(x, x, x, num_accepted_tokens=x)
             b.topk_softmax(x, x, x, x)
-            b.Qwen4TritonExperts.moe_sum(
-                object.__new__(b.Qwen4TritonExperts), x, x, x, x
-            )
+            b.moe_sum(x, x, x, x)
+            self.assertIs(topk.call_args.kwargs["is_padding"], x)
+            self.assertIs(reduce.call_args.args[-1], x)
             for original in (prepare, update, topk, reduce):
                 original.assert_called_once()
 
     def test_qsa_cache_rows_and_policy(self):
         from vllm_fl.dispatch import get_default_manager, with_preference
-        from vllm_fl.dispatch.bindings import store_cache_rows
+        from vllm_fl.models.qwen4_exp.ops import store_cache_rows
 
         manager = get_default_manager()
         cache = torch.zeros(3, 4, 1, 128, device="cuda", dtype=torch.bfloat16)

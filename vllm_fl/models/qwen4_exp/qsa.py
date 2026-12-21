@@ -18,7 +18,7 @@ from vllm.models.qwen4_exp.nvidia.qsa_indexer import (
     canonical_qsa_rope_positions,
 )
 
-from vllm_fl.dispatch.bindings import qsa_prepare, store_cache_rows
+from .ops import qsa_prepare, store_cache_rows
 
 
 class QSAFL(Qwen4ExpQSAAttention):

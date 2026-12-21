@@ -477,6 +477,18 @@ class OpManager:
         self._candidates_cache[cache_key] = unique_candidates
         return unique_candidates
 
+    def _select_for_inputs(self, op_name, args, kwargs) -> OpImpl:
+        for impl in self.resolve_candidates(op_name):
+            if impl.supports is None or impl.supports(*args, **kwargs):
+                return impl
+        raise RuntimeError(f"No allowed implementation supports these inputs for '{op_name}'")
+
+    def call_once(self, op_name: str, *args, **kwargs):
+        """Select before launch. Never replay an operation that may have written state."""
+        impl = self._select_for_inputs(op_name, args, kwargs)
+        self._record_first_use(op_name, impl)
+        return self._call_with_hooks(op_name, impl.fn, args, kwargs)
+
     def _call_with_hooks(self, op_name: str, fn, args: tuple, kwargs: dict):
         """Call fn, wrapping with IO dump hooks only when enabled.
 
@@ -613,7 +625,7 @@ class OpManager:
             f"Last error: {last_error}"
         ) from last_error
 
-    def get_selected_impl_id(self, op_name: str) -> str:
+    def get_selected_impl_id(self, op_name: str, *args, **kwargs) -> str:
         """
         Get the impl_id of the currently selected implementation.
 
@@ -623,6 +635,9 @@ class OpManager:
         Returns:
             Implementation ID string
         """
+        # Without inputs report the policy preference, as before.
+        if args or kwargs:
+            return self._select_for_inputs(op_name, args, kwargs).impl_id
         return self._resolve_impl(op_name).impl_id
 
 

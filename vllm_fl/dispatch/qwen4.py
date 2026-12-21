@@ -2,6 +2,7 @@
 """Qwen4Exp operator providers. Load device libraries only on first use."""
 
 from functools import cache, partial
+from importlib import import_module
 from importlib.util import find_spec
 
 import torch
@@ -10,157 +11,126 @@ from .types import BackendImplKind, BackendPriority, OpImpl
 
 
 @cache
-def _fl_hyperconnection():
+def _module(name):
     try:
-        from flaggems_vllm.ops.qwen4 import hyperconnection
+        return import_module(name)
     except ModuleNotFoundError as error:
-        if error.name not in {"flaggems_vllm", "flaggems_vllm.ops.qwen4"}:
-            raise
-        return None
-
-    return hyperconnection
+        if error.name and (name == error.name or name.startswith(error.name + ".")):
+            return None
+        raise
 
 
-@cache
-def _fl_ple_fusion():
-    try:
-        from flaggems_vllm.ops.qwen4.ple_fusion import (
-            can_use_ple_gate_norm_triton,
-            ple_gate_norm,
+def _hc_supports(check, *args):
+    predicate = getattr(_module("flaggems_vllm.ops.qwen4.hyperconnection"), check, None)
+    return callable(predicate) and predicate(*args)
+
+
+def _supports_norm(x, weight, eps, groups):
+    return x.shape[-1] == weight.numel() and _hc_supports(
+        "can_use_hc_triton", x, weight
+    )
+
+
+def _supports_mix(x, logits, groups):
+    return _hc_supports("can_use_hc_triton", x, logits)
+
+
+def _supports_combine(residual, block, injection, groups):
+    return injection is not None and _hc_supports(
+        "can_use_hc_inject_triton", injection, block, residual
+    )
+
+
+def _supports_combine_norm(residual, block, injection, weight, eps, groups):
+    return injection is not None and _hc_supports(
+        "can_use_hc_combine_norm_triton", injection, block, residual, weight
+    )
+
+
+def _ple_inputs(key, value, hidden, norm_key, norm_query, norm_conv):
+    groups = hidden.shape[-1] // value.shape[-1]
+    shape = (groups, value.shape[-1])
+    return (
+        key.unflatten(-1, shape),
+        hidden.unflatten(-1, shape),
+        value,
+        norm_key,
+        norm_query,
+        norm_conv,
+        groups,
+    )
+
+
+def _supports_ple(key, value, hidden, norm_key, norm_query, norm_conv, eps):
+    check = getattr(
+        _module("flaggems_vllm.ops.qwen4.ple_fusion"),
+        "can_use_ple_gate_norm_triton",
+        None,
+    )
+    return (
+        check is not None
+        and key.is_contiguous()
+        and hidden.is_contiguous()
+        and check(*_ple_inputs(key, value, hidden, norm_key, norm_query, norm_conv))
+    )
+
+
+def _ple_gate(kernel, key, value, hidden, norm_key, norm_query, norm_conv, eps):
+    gated, normalized = kernel(
+        *_ple_inputs(key, value, hidden, norm_key, norm_query, norm_conv), eps
+    )
+    return gated.flatten(-2), normalized.flatten(-2)
+
+
+def _supports_prepare(*args, **kwargs):
+    return (
+        kwargs["main_kv_cache"].dtype == torch.bfloat16
+        and kwargs["main_qkv"].dtype == torch.bfloat16
+    )
+
+
+def _prepare(kernel, *args, **kwargs):
+    # The cached launcher retains per-step QKV and cache tensors by id.
+    return kernel(*args, **kwargs)[:2]
+
+
+def _supports_conv(x, weight, bias, *args, **kwargs):
+    slots = kwargs.get("cache_indices")
+    return (
+        not args
+        and x.dtype == torch.bfloat16
+        and 2 <= weight.shape[-1] <= 7
+        and slots is not None
+        and slots.is_contiguous()
+    )
+
+
+def _supports_update(x, state, weight, bias, activation, *args, **kwargs):
+    slots = kwargs.get("conv_state_indices")
+    return (
+        not args
+        and x.ndim == 2
+        and x.dtype == state.dtype == torch.bfloat16
+        and 2 <= weight.shape[-1] <= 7
+        and slots is not None
+        and slots.is_contiguous()
+        and all(
+            kwargs.get(k) is None
+            for k in ("num_accepted_tokens", "query_start_loc", "out")
         )
-    except ModuleNotFoundError as error:
-        if error.name not in {
-            "flaggems_vllm",
-            "flaggems_vllm.ops.qwen4",
-            "flaggems_vllm.ops.qwen4.ple_fusion",
-        }:
-            raise
-        return None
-    return can_use_ple_gate_norm_triton, ple_gate_norm
+    )
 
 
-def _grouped_gemma_rmsnorm(
-    x: torch.Tensor, weight: torch.Tensor, eps: float, groups: int
-) -> torch.Tensor:
-    fl = _fl_hyperconnection()
-    if fl is not None and x.shape[-1] == weight.numel() and fl.can_use_hc_triton(x, weight):
-        return fl.qwen4_grouped_gemma_rmsnorm(x, weight, groups, eps)
-    from vllm.models.qwen4_exp.nvidia.ops import hc
-
-    return hc.grouped_gemma_rmsnorm(x, weight, eps, groups)
-
-
-def _hc_gate_mix(x: torch.Tensor, logits: torch.Tensor, groups: int) -> torch.Tensor:
-    fl = _fl_hyperconnection()
-    if fl is not None and fl.can_use_hc_triton(x, logits):
-        return fl.qwen4_hc_gate_reduce(logits, x, groups)
-    from vllm.models.qwen4_exp.nvidia.ops import hc
-
-    return hc.hc_gate_mix(x, logits, groups)
-
-
-def _hc_combine(
-    residual: torch.Tensor,
-    block: torch.Tensor,
-    injection: torch.Tensor | None,
-    groups: int,
-) -> torch.Tensor:
-    fl = _fl_hyperconnection()
-    if (
-        fl is not None
-        and injection is not None
-        and fl.can_use_hc_inject_triton(injection, block, residual)
-    ):
-        return fl.qwen4_hc_inject_combine(injection, block, residual, groups)
-    from vllm.models.qwen4_exp.nvidia.ops import hc
-
-    return hc.hc_combine(residual, block, injection, groups)
-
-
-def _hc_combine_norm(
-    residual: torch.Tensor,
-    block: torch.Tensor,
-    injection: torch.Tensor | None,
-    weight: torch.Tensor,
-    eps: float,
-    groups: int,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    fl = _fl_hyperconnection()
-    supports_combine_norm = getattr(fl, "can_use_hc_combine_norm_triton", None)
-    if (
-        supports_combine_norm is not None
-        and injection is not None
-        and supports_combine_norm(injection, block, residual, weight)
-    ):
-        return fl.qwen4_hc_combine_norm(residual, block, injection, weight, eps, groups)
-    from vllm.models.qwen4_exp.nvidia.ops import hc
-
-    return hc.hc_combine_norm(residual, block, injection, weight, eps, groups)
-
-
-def _ple_gate(
-    key: torch.Tensor,
-    value: torch.Tensor,
-    hidden: torch.Tensor,
-    norm_key: torch.Tensor,
-    norm_query: torch.Tensor,
-    norm_conv: torch.Tensor,
-    eps: float,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    from vllm.platforms import current_platform
-
-    fusion = _fl_ple_fusion()
-    if fusion is not None and getattr(type(current_platform), "requires_aligned_ple", False):
-        # The merged projection produces row-strided K and V views. The
-        # library kernel accepts dense rows.
-        key, value, hidden = key.contiguous(), value.contiguous(), hidden.contiguous()
-    if fusion is not None and key.is_contiguous() and hidden.is_contiguous():
-        can_use_ple_gate_norm_triton, ple_gate_norm = fusion
-        groups = hidden.shape[-1] // value.shape[-1]
-        grouped_key = key.unflatten(-1, (groups, value.shape[-1]))
-        query = hidden.unflatten(-1, (groups, value.shape[-1]))
-        if can_use_ple_gate_norm_triton(
-            grouped_key, query, value, norm_key, norm_query, norm_conv, groups
-        ):
-            gated, normalized = ple_gate_norm(
-                grouped_key, query, value, norm_key, norm_query, norm_conv, groups, eps
-            )
-            return gated.flatten(-2), normalized.flatten(-2)
-    from vllm.models.qwen4_exp.common.ops import ple
-
-    return ple.ple_gate(key, value, hidden, norm_key, norm_query, norm_conv, eps)
-
-
-def _prepare(*args, **kwargs):
-    try:
-        from flaggems_vllm.ops.qwen4.qsa_prepare import _qsa_prepare_uncached
-    except ImportError:
-        return _native("qsa_prepare", *args, **kwargs)
-
-    # The cached launcher retains the per-step QKV and cache tensors by id.
-    return _qsa_prepare_uncached(*args, **kwargs)[:2]
-
-
-def _store_cache_rows(*args, **kwargs):
-    import flaggems_vllm
-
-    return flaggems_vllm.qsa_store_cache_rows(*args, **kwargs)
-
-
-def _conv(name, *args, **kwargs):
-    import flaggems_vllm
-
+def _conv(kernel, *args, **kwargs):
     from vllm.v1.attention.backends.utils import NULL_BLOCK_ID
 
     kwargs.setdefault("null_block_id", NULL_BLOCK_ID)
-    kernel = getattr(flaggems_vllm, name, None)
-    if kernel is None:
-        return _native(name, *args, **kwargs)
-    result = kernel(*args, **kwargs)
-    if name == "causal_conv1d_update":
-        # Without an explicit out, vLLM updates the packed input in place.
-        return args[0].copy_(result)
-    return result
+    return kernel(*args, **kwargs)
+
+
+def _update(kernel, *args, **kwargs):
+    # The vLLM update contract writes the packed input in place.
+    return args[0].copy_(_conv(kernel, *args, **kwargs))
 
 
 def _native(name, *args, **kwargs):
@@ -187,37 +157,116 @@ def _native(name, *args, **kwargs):
     return getattr(hc, name)(*args, **kwargs)
 
 
+def _flagos(module, symbol, check, adapt=None):
+    # Keep optional libraries lazy. Missing symbols exclude a candidate before
+    # launch. Adapters only translate the selected kernel's calling convention.
+    def supports(*args, **kwargs):
+        return callable(getattr(_module(module), symbol, None)) and check(
+            *args, **kwargs
+        )
+
+    def launch(*args, **kwargs):
+        kernel = getattr(_module(module), symbol)
+        if adapt is None:
+            return kernel(*args, **kwargs)
+        return adapt(kernel, *args, **kwargs)
+
+    return launch, supports
+
+
 def providers():
-    """Share the operator names and upstream functions with native backends."""
+    gems = "flaggems_vllm"
+    hc = gems + ".ops.qwen4.hyperconnection"
     for name, optimized in (
-        ("grouped_norm", _grouped_gemma_rmsnorm),
-        ("hc_gate_mix", _hc_gate_mix),
-        ("hc_combine", _hc_combine),
-        ("hc_combine_norm", _hc_combine_norm),
-        ("ple_gate", _ple_gate),
-        ("qsa_prepare", _prepare),
-        ("qsa_store_cache_rows", _store_cache_rows),
-        ("causal_conv1d_fn", partial(_conv, "causal_conv1d_fn")),
-        ("causal_conv1d_update", partial(_conv, "causal_conv1d_update")),
+        (
+            "grouped_norm",
+            _flagos(
+                hc,
+                "qwen4_grouped_gemma_rmsnorm",
+                _supports_norm,
+                lambda fn, x, w, eps, g: fn(x, w, g, eps),
+            ),
+        ),
+        (
+            "hc_gate_mix",
+            _flagos(
+                hc,
+                "qwen4_hc_gate_reduce",
+                _supports_mix,
+                lambda fn, x, logits, g: fn(logits, x, g),
+            ),
+        ),
+        (
+            "hc_combine",
+            _flagos(
+                hc,
+                "qwen4_hc_inject_combine",
+                _supports_combine,
+                lambda fn, r, b, i, g: fn(i, b, r, g),
+            ),
+        ),
+        (
+            "hc_combine_norm",
+            _flagos(hc, "qwen4_hc_combine_norm", _supports_combine_norm),
+        ),
+        (
+            "ple_gate",
+            _flagos(
+                gems + ".ops.qwen4.ple_fusion",
+                "ple_gate_norm",
+                _supports_ple,
+                _ple_gate,
+            ),
+        ),
+        (
+            "qsa_prepare",
+            _flagos(
+                gems + ".ops.qwen4.qsa_prepare",
+                "_qsa_prepare_uncached",
+                _supports_prepare,
+                _prepare,
+            ),
+        ),
+        (
+            "qsa_store_cache_rows",
+            _flagos(
+                gems,
+                "qsa_store_cache_rows",
+                lambda cache, slots, rows: cache.dtype == torch.bfloat16,
+            ),
+        ),
+        ("causal_conv1d_fn", _flagos(gems, "causal_conv1d_fn", _supports_conv, _conv)),
+        (
+            "causal_conv1d_update",
+            _flagos(gems, "causal_conv1d_update", _supports_update, _update),
+        ),
     ):
-        op = f"fl_qwen4_{name}"
-        native = partial(_native, "grouped_gemma_rmsnorm" if name == "grouped_norm" else name)
-        yield op, native, optimized
+        native = partial(
+            _native, "grouped_gemma_rmsnorm" if name == "grouped_norm" else name
+        )
+        yield f"fl_qwen4_{name}", native, optimized
 
 
 def register_builtins(registry):
     available = find_spec("flaggems_vllm") is not None
-    for op, native, optimized in providers():
+    for op, native, (optimized, supports) in providers():
         registry.register_impl(
             OpImpl(
-                op, "upstream.vllm", BackendImplKind.REFERENCE, native,
+                op,
+                "upstream.vllm",
+                BackendImplKind.REFERENCE,
+                native,
                 priority=BackendPriority.REFERENCE,
             )
         )
         if available:
             registry.register_impl(
                 OpImpl(
-                    op, "flagos.qwen4", BackendImplKind.DEFAULT, optimized,
+                    op,
+                    "flagos.qwen4",
+                    BackendImplKind.DEFAULT,
+                    optimized,
                     priority=BackendPriority.DEFAULT,
+                    supports=supports,
                 )
             )
