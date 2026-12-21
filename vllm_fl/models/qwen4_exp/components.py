@@ -4,10 +4,28 @@
 from vllm_fl.components.layers import Backend, ComponentFactory
 
 
-def _gdn():
-    from .gdn import GDNFL
+def _register_oot(base, implementation):
+    # vLLM keys both registries by the upstream Python class name. A device
+    # plugin may already own this entry. Never replace its implementation.
+    from vllm.model_executor.custom_op import op_registry_oot
 
-    return GDNFL
+    existing = op_registry_oot.get(base.__name__)
+    if existing is None:
+        base.register_oot(implementation)
+    return existing is None or existing is implementation
+
+
+def _gdn():
+    from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (
+        ChunkGatedDeltaRule,
+        QwenGatedDeltaNetAttention,
+    )
+
+    from .gdn import GDNFL, ChunkGatedDeltaRuleFL
+
+    if _register_oot(QwenGatedDeltaNetAttention, GDNFL):
+        _register_oot(ChunkGatedDeltaRule, ChunkGatedDeltaRuleFL)
+    return QwenGatedDeltaNetAttention
 
 
 def _gqa():
@@ -29,8 +47,9 @@ def _qsa():
 
 
 def _moe():
-    from .moe import SparseMoEFL
+    from .moe import FusedTopKRouter, SoftmaxRouterFL, SparseMoEFL
 
+    _register_oot(FusedTopKRouter, SoftmaxRouterFL)
     return SparseMoEFL
 
 

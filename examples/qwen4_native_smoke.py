@@ -14,6 +14,8 @@ def check_model(model):
     from vllm.platforms.cuda import CudaPlatform
 
     from vllm_fl.dispatch.config.utils import get_platform_name
+    from vllm_fl.models.qwen4_exp.gdn import GDNFL, ChunkGatedDeltaRuleFL
+    from vllm_fl.models.qwen4_exp.moe import SoftmaxRouterFL
     from vllm_fl.platform import PlatformFL
 
     assert type(current_platform) is PlatformFL, type(current_platform)
@@ -27,7 +29,12 @@ def check_model(model):
     backbone = model.model
     buffer = backbone.topk_indices_buffer
     assert buffer is not None and buffer.is_cuda
-    assert hasattr(backbone.layers[0], "linear_attn")
+    linear = backbone.layers[0].linear_attn
+    assert isinstance(linear, GDNFL)
+    assert isinstance(linear.chunk_gated_delta_rule, ChunkGatedDeltaRuleFL)
+    assert linear.chunk_gated_delta_rule.managed
+    router = backbone.layers[0].mlp.experts.router
+    assert isinstance(router, SoftmaxRouterFL) and router.managed
     for layer in backbone.layers[1:]:
         assert layer.self_attn.topk_indices_buffer is buffer
     return type(model).__module__
@@ -153,6 +160,7 @@ def main():
                 for mod, name in (
                     (prepare, "_qsa_prepare_uncached"),
                     (gems, "qsa_store_cache_rows"),
+                    (gems, "chunk_gated_delta_rule_fwd"),
                     (gems, "causal_conv1d_fn"),
                     (gems, "causal_conv1d_update"),
                     (gems, "moe_sum"),
@@ -174,7 +182,7 @@ def main():
             print("FlagGems kernels", {k: v.call_count for k, v in kernels.items()})
             # Upstream fused GDN prefill and masked routing may skip the
             # standalone prefill convolution and top-k kernels respectively.
-            required = ["causal_conv1d_update", "moe_sum"]
+            required = ["causal_conv1d_update", "moe_sum", "chunk_gated_delta_rule_fwd"]
             if unfused:
                 required.extend(
                     ["qsa_store_cache_rows", "causal_conv1d_fn", "topk_softmax"]
@@ -183,6 +191,8 @@ def main():
                 required.append("_qsa_prepare_uncached")
             for name in required:
                 op = "qsa_prepare" if name == "_qsa_prepare_uncached" else name
+                if op == "chunk_gated_delta_rule_fwd":
+                    op = "chunk_gated_delta_rule"
                 if op not in ("moe_sum", "topk_softmax"):
                     op = "fl_qwen4_" + op
                 assert op in manager._called_ops, op

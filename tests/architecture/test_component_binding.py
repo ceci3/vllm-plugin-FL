@@ -28,8 +28,13 @@ class TestLayerBinding(unittest.TestCase):
         self.assertEqual(self.spec(80).components(), ("qsa", "moe", "ihc"))
 
     def test_default_layers_need_no_cuda_platform_probe(self):
-        from vllm_fl.models.qwen4_exp.gdn import GDNFL
-        from vllm_fl.models.qwen4_exp.moe import SparseMoEFL
+        from vllm.model_executor.custom_op import op_registry_oot
+        from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (
+            QwenGatedDeltaNetAttention,
+        )
+
+        from vllm_fl.models.qwen4_exp.gdn import GDNFL, ChunkGatedDeltaRuleFL
+        from vllm_fl.models.qwen4_exp.moe import SoftmaxRouterFL, SparseMoEFL
         from vllm_fl.models.qwen4_exp.qsa import QSAFL
 
         # No CUDA query or vendor identity on the simulated platform.
@@ -37,7 +42,10 @@ class TestLayerBinding(unittest.TestCase):
             sparse = FACTORY.build(self.spec())
             linear = FACTORY.build(self.spec(1, "linear_attention"))
         self.assertIs(sparse["qsa"], QSAFL)
-        self.assertIs(linear["gdn"], GDNFL)
+        self.assertIs(linear["gdn"], QwenGatedDeltaNetAttention)
+        self.assertIs(op_registry_oot["QwenGatedDeltaNetAttention"], GDNFL)
+        self.assertIs(op_registry_oot["ChunkGatedDeltaRule"], ChunkGatedDeltaRuleFL)
+        self.assertIs(op_registry_oot["FusedTopKRouter"], SoftmaxRouterFL)
         self.assertIs(sparse["moe"], SparseMoEFL)
         self.assertIs(linear["moe"], SparseMoEFL)
 

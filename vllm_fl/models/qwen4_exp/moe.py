@@ -18,10 +18,16 @@ class Qwen4TritonExperts(TritonExperts):
         return ops.moe_sum(input, output, topk_ids, expert_map)
 
 
-class _SoftmaxRouter(FusedTopKRouter):
+class SoftmaxRouterFL(FusedTopKRouter):
+    managed = False
+
     def _compute_routing(
         self, hidden_states, router_logits, indices_type, *, input_ids=None
     ):
+        if not self.managed or self.scoring_func != "softmax":
+            return super()._compute_routing(
+                hidden_states, router_logits, indices_type, input_ids=input_ids
+            )
         tokens = hidden_states.size(0)
         shape = (tokens, self.top_k)
         device = hidden_states.device
@@ -37,14 +43,8 @@ class SparseMoEFL(Qwen4ExpSparseMoeBlock):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         router = self.experts.router
-        if type(router) is FusedTopKRouter and router.scoring_func == "softmax":
-            self.experts.router = _SoftmaxRouter(
-                router.top_k,
-                router.global_num_experts,
-                router.scoring_func,
-                router.renormalize,
-                router.eplb_state,
-            )
+        if isinstance(router, SoftmaxRouterFL):
+            router.managed = True
         method = self.experts.routed_experts.quant_method
         if getattr(method, "experts_cls", None) is TritonExperts:
             method.experts_cls = Qwen4TritonExperts

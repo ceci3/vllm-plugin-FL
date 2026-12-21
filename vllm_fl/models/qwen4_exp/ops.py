@@ -20,6 +20,10 @@ def store_cache_rows(cache, slot_mapping, rows):
     return _call("fl_qwen4_qsa_store_cache_rows", cache, slot_mapping, rows)
 
 
+def chunk_gated_delta_rule(native, *args, **kwargs):
+    return _call("fl_qwen4_chunk_gated_delta_rule", native, *args, **kwargs)
+
+
 def causal_conv1d_fn(x, weight, bias, *args, **kwargs):
     return _call("fl_qwen4_causal_conv1d_fn", x, weight, bias, *args, **kwargs)
 

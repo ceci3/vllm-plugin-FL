@@ -9,6 +9,43 @@ import torch
 
 @unittest.skipUnless(torch.cuda.is_available() and torch.version.cuda, "requires CUDA")
 class TestComponentOps(unittest.TestCase):
+    def test_chunk_output_and_recurrent_state(self):
+        from vllm.third_party.flash_linear_attention.ops import chunk_gated_delta_rule
+
+        from vllm_fl.dispatch import get_default_manager, with_preference
+        from vllm_fl.models.qwen4_exp import ops
+
+        def rand(*shape):
+            return torch.randn(*shape, device="cuda")
+
+        shape = (1, 72, 2, 128)
+        batch = dict(
+            q=torch.nn.functional.normalize(rand(*shape), dim=-1).bfloat16(),
+            k=torch.nn.functional.normalize(rand(*shape), dim=-1).bfloat16(),
+            v=rand(*shape).bfloat16(),
+            g=-torch.rand(*shape[:-1], device="cuda") * 0.1,
+            beta=rand(*shape[:-1]).sigmoid(),
+            initial_state=rand(2, 2, 128, 128) * 0.1,
+            output_final_state=True,
+            cu_seqlens=torch.tensor([0, 65, 72], device="cuda", dtype=torch.int32),
+            use_qk_l2norm_in_kernel=False,
+        )
+        manager = get_default_manager()
+        name = "fl_qwen4_chunk_gated_delta_rule"
+        with with_preference("vendor"):
+            expected = ops.chunk_gated_delta_rule(chunk_gated_delta_rule, **batch)
+            self.assertEqual(manager._called_ops[name], "vendor.cuda")
+        with with_preference("flagos"):
+            actual = ops.chunk_gated_delta_rule(chunk_gated_delta_rule, **batch)
+            self.assertEqual(manager._called_ops[name], "flagos.qwen4")
+            batch["use_qk_l2norm_in_kernel"] = True
+            self.assertEqual(
+                manager.get_selected_impl_id(name, chunk_gated_delta_rule, **batch),
+                "vendor.cuda",
+            )
+        for result, reference in zip(actual, expected):
+            torch.testing.assert_close(result, reference, rtol=0.03, atol=0.01)
+
     def test_gdn_state(self):
         from vllm_fl.dispatch import with_preference
         from vllm_fl.models.qwen4_exp.ops import causal_conv1d_fn, causal_conv1d_update

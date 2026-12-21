@@ -70,20 +70,23 @@ on a checkpoint, MTP decoding or performance.
 
 ## QSA, GDN and MoE dispatch
 
-The factory defaults to QSAFL, GDNFL and SparseMoEFL for both policies without
-probing CUDA. A platform can still supply a QSA class for a different cache
-layout. These defaults require compatible upstream Qwen4Exp modules.
-The H100 checks cover NVIDIA only.
+The factory lazily registers GDN and the standard fused router through
+vLLM's `PluggableLayer.register_oot`. It also registers a `CustomOp` for
+`ChunkGatedDeltaRule`. The factory constructs the upstream GDN class and
+vLLM instantiates the registered subclass. Repeated layer construction
+preserves existing registrations, including those of device plugins.
 
-The QSA owner keeps upstream projections, metadata and cache registration.
-Its indexer prepares queries and writes caches before optional top-k selection,
-including steps that reuse earlier indices. GDN runs one convolution for a
-mixed batch and feeds the decode and prefill slices to vLLM's recurrence
-kernels. The standard softmax router and Triton
-expert reduction belong to the individual MoE layer. Constructing the model
-leaves vLLM module functions unchanged.
+These registrations are process-wide. GDN checks the Qwen4Exp text config
+and the FL MoE block opts its router into managed softmax. Other models
+keep upstream execution. The router retains its original initialization
+and routing state. TritonExperts still uses the quantization method's
+`experts_cls` slot for reduction.
 
-All eleven managed calls enter through `models/qwen4_exp/ops.py`.
+The QSA indexer is a plain PyTorch module with no matching registration
+hook. FL keeps the upstream attention owner and adapts the indexer locally.
+A platform can still supply a QSA class for a different cache layout.
+
+All twelve managed calls enter through `models/qwen4_exp/ops.py`.
 `OpManager.call_once` caches the policy order and checks provider support
 against the current inputs before every launch. Missing optional kernels,
 unsupported layouts, padding masks and expert maps can change the selection.
@@ -95,12 +98,19 @@ arguments as well to preview the input-specific choice. Dispatch logs record
 the selected implementation when it changes.
 
 Fused GDN prefill and speculative batches use upstream orchestration.
-QSA sparse attention, recurrence and expert GEMMs remain upstream.
+The Triton/FLA chunk operator can still enter OpManager from upstream.
+For packed BF16 prefill the FlagGems adapter transposes the recurrent
+state between vLLM's [V, K] and FlagGems' [K, V] layouts. It uses fresh
+sequence offsets because the scheduler can update a buffer in place.
+Graph capture, unsupported inputs and explicit output buffers retain the
+native path when allowed. FlashInfer and other specialized prefill paths,
+QSA sparse attention, decode recurrence and expert GEMMs remain upstream.
 
 | OpManager key | FlagGems path | Upstream path |
 | --- | --- | --- |
 | `fl_qwen4_qsa_prepare` | Fused BF16 preparation without caching step tensors | FP8 main cache |
 | `fl_qwen4_qsa_store_cache_rows` | Standalone BF16 indexer writes | Other cache types |
+| `fl_qwen4_chunk_gated_delta_rule` | Packed BF16, matching head counts and 128-wide heads | Other FLA inputs |
 | `fl_qwen4_causal_conv1d_fn` | Standalone BF16 prefill | Existing fused prefill |
 | `fl_qwen4_causal_conv1d_update` | BF16 single-step updates | Speculation, explicit output buffers |
 | `topk_softmax` | Dense, unmasked routing with at most 32 selections and 1024 experts | Masked routing |

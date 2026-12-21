@@ -7,12 +7,31 @@ from vllm.model_executor.layers.mamba.gdn import qwen_gdn_linear_attn as gdn
 from . import ops
 
 
+class ChunkGatedDeltaRuleFL(gdn.ChunkGatedDeltaRule):
+    # Only the Triton/FLA path has this contract. Keep the upstream backend
+    # selection and leave other consumers of the process-wide registry alone.
+    managed = False
+
+    def forward_native(self, *args, **kwargs):
+        if not self.managed:
+            return super().forward_native(*args, **kwargs)
+        return ops.chunk_gated_delta_rule(super().forward_native, *args, **kwargs)
+
+
 class GDNFL(gdn.QwenGatedDeltaNetAttention):
+    def __init__(self, config, *args, **kwargs):
+        super().__init__(config, *args, **kwargs)
+        self._managed = getattr(config, "model_type", None) == "qwen4_exp_text"
+        if isinstance(self.chunk_gated_delta_rule, ChunkGatedDeltaRuleFL):
+            self.chunk_gated_delta_rule.managed = self._managed
+
     def _conv_state(self):
         state = self.kv_cache[0]
         return state if gdn.is_conv_state_dim_first() else state.transpose(-1, -2)
 
     def _forward_core(self, mixed_qkv, b, a, core_attn_out):
+        if not self._managed:
+            return super()._forward_core(mixed_qkv, b, a, core_attn_out)
         batch = gdn.get_forward_context().attn_metadata
         metadata = batch.get(self.prefix) if isinstance(batch, dict) else None
         # vLLM handles warmup, speculative sequences and the packed decode
@@ -197,6 +216,10 @@ class GDNFL(gdn.QwenGatedDeltaNetAttention):
     def _forward_core_decode_non_spec(
         self, mixed_qkv, b, a, core_attn_out, attn_metadata
     ):
+        if not self._managed:
+            return super()._forward_core_decode_non_spec(
+                mixed_qkv, b, a, core_attn_out, attn_metadata
+            )
         num_tokens = attn_metadata.num_actual_tokens
         indices = attn_metadata.non_spec_state_indices_tensor[:num_tokens]
         x = self._update_conv(mixed_qkv[:num_tokens], indices, validate_data=False)
