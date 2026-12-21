@@ -2,6 +2,7 @@
 """Compare the FL component call sites with their upstream CUDA providers."""
 
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import torch
@@ -12,8 +13,8 @@ class TestComponentOps(unittest.TestCase):
     def test_chunk_output_and_recurrent_state(self):
         from vllm.third_party.flash_linear_attention.ops import chunk_gated_delta_rule
 
+        from vllm_fl.components import ops
         from vllm_fl.dispatch import get_default_manager, with_preference
-        from vllm_fl.models.qwen4_exp import ops
 
         def rand(*shape):
             return torch.randn(*shape, device="cuda")
@@ -31,13 +32,13 @@ class TestComponentOps(unittest.TestCase):
             use_qk_l2norm_in_kernel=False,
         )
         manager = get_default_manager()
-        name = "fl_qwen4_chunk_gated_delta_rule"
+        name = "fl_gdn_chunk_gated_delta_rule"
         with with_preference("vendor"):
             expected = ops.chunk_gated_delta_rule(chunk_gated_delta_rule, **batch)
             self.assertEqual(manager._called_ops[name], "vendor.cuda")
         with with_preference("flagos"):
             actual = ops.chunk_gated_delta_rule(chunk_gated_delta_rule, **batch)
-            self.assertEqual(manager._called_ops[name], "flagos.qwen4")
+            self.assertEqual(manager._called_ops[name], "flagos.gdn")
             batch["use_qk_l2norm_in_kernel"] = True
             self.assertEqual(
                 manager.get_selected_impl_id(name, chunk_gated_delta_rule, **batch),
@@ -46,9 +47,52 @@ class TestComponentOps(unittest.TestCase):
         for result, reference in zip(actual, expected):
             torch.testing.assert_close(result, reference, rtol=0.03, atol=0.01)
 
+    def test_gdn_prefill_writes_only_prefill_rows(self):
+        from vllm_fl.components.gdn import GDNFL
+
+        def zeros(*shape):
+            return torch.zeros(*shape, device="cuda", dtype=torch.bfloat16)
+
+        # Use a known checkpoint result to isolate the shared output-buffer contract.
+        out = zeros(4, 2, 128)
+        state = zeros(1, 2, 128, 128).float()
+        layer = SimpleNamespace(
+            gdn_prefill_backend="triton",
+            A_log=zeros(2).float(),
+            dt_bias=zeros(2),
+            num_k_heads=2,
+            tp_size=1,
+            head_k_dim=128,
+            head_v_dim=128,
+            beta_scale=1.0,
+            kv_cache=(None, state),
+            use_replayssm=False,
+            _forward_triton_prefill_with_checkpoints=lambda *a, **kw: (
+                torch.ones_like(out[None, 1:]),
+                torch.ones_like(state),
+            ),
+        )
+        metadata = SimpleNamespace(
+            prefill_state_indices=torch.tensor([0], device="cuda"),
+            checkpoint=object(),
+        )
+        GDNFL._prefill_rows(
+            layer,
+            zeros(3, 768),
+            zeros(3, 2),
+            zeros(3, 2),
+            out[1:],
+            metadata,
+            None,
+            None,
+        )
+        self.assertTrue((out[0] == 0).all())
+        self.assertTrue((out[1:] == 1).all())
+        self.assertTrue((state == 1).all())
+
     def test_gdn_state(self):
+        from vllm_fl.components.ops import causal_conv1d_fn, causal_conv1d_update
         from vllm_fl.dispatch import with_preference
-        from vllm_fl.models.qwen4_exp.ops import causal_conv1d_fn, causal_conv1d_update
 
         def rand(*shape):
             return torch.randn(*shape, device="cuda", dtype=torch.bfloat16)
@@ -87,8 +131,8 @@ class TestComponentOps(unittest.TestCase):
             torch.testing.assert_close(actual, expected, atol=tol, rtol=tol)
 
     def test_moe(self):
+        from vllm_fl.components import ops
         from vllm_fl.dispatch import with_preference
-        from vllm_fl.models.qwen4_exp import ops
 
         x = torch.randn(17, 2, 128, device="cuda", dtype=torch.bfloat16)
         logits = torch.rand(17, 8, device="cuda") + torch.arange(8, device="cuda")
@@ -175,7 +219,8 @@ class TestComponentOps(unittest.TestCase):
         )
         from vllm.model_executor.layers.mamba.ops import causal_conv1d as conv
 
-        from vllm_fl.models.qwen4_exp import ops as b
+        from vllm_fl.components import ops as b
+        from vllm_fl.models.qwen4_exp.ops import qsa_prepare
 
         prep = import_module("vllm.models.qwen4_exp.nvidia.ops.qsa_prepare")
 
@@ -187,7 +232,7 @@ class TestComponentOps(unittest.TestCase):
             patch.object(_custom_ops, "topk_softmax") as topk,
             patch.object(_custom_ops, "moe_sum") as reduce,
         ):
-            b.qsa_prepare(main_kv_cache=x.view(torch.float8_e4m3fn), main_qkv=x)
+            qsa_prepare(main_kv_cache=x.view(torch.float8_e4m3fn), main_qkv=x)
             b.causal_conv1d_update(x, x, x, num_accepted_tokens=x)
             b.topk_softmax(x, x, x, x)
             b.moe_sum(x, x, x, x)
@@ -217,8 +262,6 @@ class TestComponentOps(unittest.TestCase):
                     "ple_gate",
                     "qsa_prepare",
                     "qsa_store_cache_rows",
-                    "causal_conv1d_fn",
-                    "causal_conv1d_update",
                 ):
                     self.assertEqual(
                         manager.get_selected_impl_id("fl_qwen4_" + op), provider

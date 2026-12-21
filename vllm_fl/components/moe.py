@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""Select the FL router and expert reduction for this layer only."""
+"""Use vLLM router and routed-expert hooks without replacing model MoE blocks."""
 
 import torch
 
@@ -8,23 +8,21 @@ from vllm.model_executor.layers.fused_moe.experts.triton_moe import TritonExpert
 from vllm.model_executor.layers.fused_moe.router.fused_topk_router import (
     FusedTopKRouter,
 )
-from vllm.models.qwen4_exp.nvidia.model import Qwen4ExpSparseMoeBlock
+from vllm.model_executor.layers.fused_moe.routed_experts import RoutedExperts
 
 from . import ops
 
 
-class Qwen4TritonExperts(TritonExperts):
+class TritonExpertsFL(TritonExperts):
     def moe_sum(self, input, output, topk_ids=None, expert_map=None):
         return ops.moe_sum(input, output, topk_ids, expert_map)
 
 
 class SoftmaxRouterFL(FusedTopKRouter):
-    managed = False
-
     def _compute_routing(
         self, hidden_states, router_logits, indices_type, *, input_ids=None
     ):
-        if not self.managed or self.scoring_func != "softmax":
+        if self.scoring_func != "softmax":
             return super()._compute_routing(
                 hidden_states, router_logits, indices_type, input_ids=input_ids
             )
@@ -39,12 +37,9 @@ class SoftmaxRouterFL(FusedTopKRouter):
         return ops.topk_softmax(weights, ids, rows, router_logits, self.renormalize)
 
 
-class SparseMoEFL(Qwen4ExpSparseMoeBlock):
+class RoutedExpertsFL(RoutedExperts):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        router = self.experts.router
-        if isinstance(router, SoftmaxRouterFL):
-            router.managed = True
-        method = self.experts.routed_experts.quant_method
+        method = self.quant_method
         if getattr(method, "experts_cls", None) is TritonExperts:
-            method.experts_cls = Qwen4TritonExperts
+            method.experts_cls = TritonExpertsFL

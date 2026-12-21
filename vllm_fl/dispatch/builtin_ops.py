@@ -135,9 +135,9 @@ def register_builtins(registry: OpRegistry) -> None:
     Args:
         registry: Registry to register into
     """
-    from . import qwen4
+    from . import component_ops
 
-    qwen4.register_builtins(registry)
+    component_ops.register_builtins(registry)
 
     # Register FlagGems (DEFAULT) implementations
     try:

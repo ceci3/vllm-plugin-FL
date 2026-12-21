@@ -70,7 +70,23 @@ class SelectionPolicy:
         """Create a SelectionPolicy from dictionary-like arguments."""
         per_op_tuple = tuple()
         if per_op_order:
-            per_op_tuple = tuple((k, tuple(v)) for k, v in sorted(per_op_order.items()))
+            # Keep policies from the original model-specific GDN prototype.
+            orders = dict(per_op_order)
+            for op in (
+                "causal_conv1d_fn",
+                "causal_conv1d_update",
+                "chunk_gated_delta_rule",
+            ):
+                old = orders.pop("fl_qwen4_" + op, None)
+                if old is not None:
+                    orders.setdefault(
+                        "fl_gdn_" + op,
+                        [
+                            "impl:flagos.gdn" if token == "impl:flagos.qwen4" else token
+                            for token in old
+                        ],
+                    )
+            per_op_tuple = tuple((k, tuple(v)) for k, v in sorted(orders.items()))
 
         return cls(
             prefer=prefer.lower(),

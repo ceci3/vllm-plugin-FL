@@ -27,16 +27,49 @@ class TestLayerBinding(unittest.TestCase):
     def test_mtp_explicit_type(self):
         self.assertEqual(self.spec(80).components(), ("qsa", "moe", "ihc"))
 
+    def test_existing_device_registration_wins(self):
+        from vllm.model_executor.custom_op import op_registry_oot
+
+        from vllm_fl.components import register_components
+
+        device_impl = object()
+        with patch.dict(op_registry_oot, {"RoutedExperts": device_impl}):
+            register_components()
+            self.assertIs(op_registry_oot["RoutedExperts"], device_impl)
+
+    def test_legacy_gdn_policy(self):
+        from vllm_fl.dispatch.policy import SelectionPolicy
+
+        policy = SelectionPolicy.from_dict(
+            per_op_order={
+                "fl_qwen4_causal_conv1d_fn": ["impl:flagos.qwen4"],
+                "fl_qwen4_causal_conv1d_update": ["flagos"],
+                "fl_gdn_causal_conv1d_update": ["vendor"],
+            }
+        )
+        self.assertEqual(
+            policy.get_per_op_order("fl_gdn_causal_conv1d_fn"), ["impl:flagos.gdn"]
+        )
+        self.assertEqual(
+            policy.get_per_op_order("fl_gdn_causal_conv1d_update"), ["vendor"]
+        )
+
     def test_default_layers_need_no_cuda_platform_probe(self):
         from vllm.model_executor.custom_op import op_registry_oot
         from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (
             QwenGatedDeltaNetAttention,
         )
+        from vllm.models.qwen4_exp.nvidia.model import Qwen4ExpSparseMoeBlock
 
-        from vllm_fl.models.qwen4_exp.gdn import GDNFL, ChunkGatedDeltaRuleFL
-        from vllm_fl.models.qwen4_exp.moe import SoftmaxRouterFL, SparseMoEFL
+        from vllm_fl.components import register_components
+        from vllm_fl.components.gdn import GDNFL, ChunkGatedDeltaRuleFL
+        from vllm_fl.components.moe import RoutedExpertsFL, SoftmaxRouterFL
         from vllm_fl.models.qwen4_exp.qsa import QSAFL
 
+        self.enterContext(patch.dict(op_registry_oot))
+        register_components()
+        register_components()
+        self.assertIs(op_registry_oot["RoutedExperts"], RoutedExpertsFL)
         # No CUDA query or vendor identity on the simulated platform.
         with patch("vllm.platforms.current_platform", SimpleNamespace()):
             sparse = FACTORY.build(self.spec())
@@ -46,8 +79,8 @@ class TestLayerBinding(unittest.TestCase):
         self.assertIs(op_registry_oot["QwenGatedDeltaNetAttention"], GDNFL)
         self.assertIs(op_registry_oot["ChunkGatedDeltaRule"], ChunkGatedDeltaRuleFL)
         self.assertIs(op_registry_oot["FusedTopKRouter"], SoftmaxRouterFL)
-        self.assertIs(sparse["moe"], SparseMoEFL)
-        self.assertIs(linear["moe"], SparseMoEFL)
+        self.assertIs(sparse["moe"], Qwen4ExpSparseMoeBlock)
+        self.assertIs(linear["moe"], Qwen4ExpSparseMoeBlock)
 
     def test_qsa_override_only_changes_the_attention_class(self):
         class CustomPlatform:

@@ -70,23 +70,23 @@ on a checkpoint, MTP decoding or performance.
 
 ## QSA, GDN and MoE dispatch
 
-The factory lazily registers GDN and the standard fused router through
-vLLM's `PluggableLayer.register_oot`. It also registers a `CustomOp` for
-`ChunkGatedDeltaRule`. The factory constructs the upstream GDN class and
-vLLM instantiates the registered subclass. Repeated layer construction
-preserves existing registrations, including those of device plugins.
+FL workers call `register_components()` before model construction. vLLM
+resolves `QwenGatedDeltaNetAttention`, `FusedTopKRouter` and `RoutedExperts`
+through `PluggableLayer.register_oot`, and `ChunkGatedDeltaRule` through
+`CustomOp.register_oot`. Registrations apply to all models using those
+classes in the worker process. Existing device registrations take priority.
 
-These registrations are process-wide. GDN checks the Qwen4Exp text config
-and the FL MoE block opts its router into managed softmax. Other models
-keep upstream execution. The router retains its original initialization
-and routing state. TritonExperts still uses the quantization method's
-`experts_cls` slot for reduction.
+Each model keeps its own upstream MoE block. The shared router handles
+softmax and delegates other scoring functions to vLLM. The routed experts
+select the FL reduction only when the quantization method uses the standard
+`TritonExperts` class. Other expert implementations keep their own reduction.
 
 The QSA indexer is a plain PyTorch module with no matching registration
 hook. FL keeps the upstream attention owner and adapts the indexer locally.
 A platform can still supply a QSA class for a different cache layout.
 
-All twelve managed calls enter through `models/qwen4_exp/ops.py`.
+GDN and MoE use `components/ops.py`. QSA, iHC and PLE use
+`models/qwen4_exp/ops.py` and share the same dispatch function.
 `OpManager.call_once` caches the policy order and checks provider support
 against the current inputs before every launch. Missing optional kernels,
 unsupported layouts, padding masks and expert maps can change the selection.
@@ -96,6 +96,12 @@ state write. A kernel error propagates without a second launch.
 `get_selected_impl_id(name)` reports the policy preference. Pass the operator
 arguments as well to preview the input-specific choice. Dispatch logs record
 the selected implementation when it changes.
+
+Interleaved GDN projections can produce gate tensors with a strided head
+axis. FL makes them contiguous only when needed by the kernel layout.
+For mixed batches, the Triton prefill result is copied into the caller's
+prefill slice so the preceding decode rows stay intact. FlashInfer already
+writes into the supplied buffer.
 
 Fused GDN prefill and speculative batches use upstream orchestration.
 The Triton/FLA chunk operator can still enter OpManager from upstream.
@@ -110,9 +116,9 @@ QSA sparse attention, decode recurrence and expert GEMMs remain upstream.
 | --- | --- | --- |
 | `fl_qwen4_qsa_prepare` | Fused BF16 preparation without caching step tensors | FP8 main cache |
 | `fl_qwen4_qsa_store_cache_rows` | Standalone BF16 indexer writes | Other cache types |
-| `fl_qwen4_chunk_gated_delta_rule` | Packed BF16, matching head counts and 128-wide heads | Other FLA inputs |
-| `fl_qwen4_causal_conv1d_fn` | Standalone BF16 prefill | Existing fused prefill |
-| `fl_qwen4_causal_conv1d_update` | BF16 single-step updates | Speculation, explicit output buffers |
+| `fl_gdn_chunk_gated_delta_rule` | Packed BF16, matching head counts and 128-wide heads | Other FLA inputs |
+| `fl_gdn_causal_conv1d_fn` | Standalone BF16 prefill | Existing fused prefill |
+| `fl_gdn_causal_conv1d_update` | BF16 single-step updates | Speculation, explicit output buffers |
 | `topk_softmax` | Dense, unmasked routing with at most 32 selections and 1024 experts | Masked routing |
 | `moe_sum` | Ordinary Triton expert reduction | Expert maps |
 
@@ -122,7 +128,11 @@ The same preference applies to the five iHC and PLE keys
 `VLLM_FL_PER_OP` to override individual keys, for example
 `VLLM_FL_PER_OP='moe_sum=vendor|flagos'`.
 
-The smoke test checks that the original five vLLM function objects survive
+The three former `fl_qwen4_` GDN policy keys are accepted as aliases.
+Explicit `fl_gdn_` keys take precedence and apply across models. The
+FlagGems provider ID for GDN is `flagos.gdn`.
+
+The Qwen4Exp smoke test checks that the original five vLLM function objects survive
 model construction and generation. The unfused case uses width-three
 convolution, chunked prefill and unmasked routing. The native checks require
 CUDA selection through OpManager and zero calls to the monitored FlagGems
@@ -132,4 +142,13 @@ implementations.
 python examples/qwen4_native_smoke.py --unfused
 python examples/qwen4_native_smoke.py --native
 python examples/qwen4_native_smoke.py --native --unfused
+```
+
+To verify the same five shared calls on the upstream Qwen3-Next model,
+run both policies with the FL plugin enabled on one H100. The example
+uses synthetic weights and checks the providers recorded during inference.
+
+```bash
+VLLM_FL_PREFER=flagos python examples/shared_components_smoke.py
+VLLM_FL_PREFER=vendor python examples/shared_components_smoke.py
 ```

@@ -45,14 +45,13 @@ class TestQSAStorage(unittest.TestCase):
 
 class TestOpSelection(unittest.TestCase):
     def test_policy_changes_provider_without_rebinding_layers(self):
-        from vllm_fl.dispatch import OpManager, with_preference
-        from vllm_fl.dispatch import qwen4
+        from vllm_fl.dispatch import OpManager, component_ops, with_preference
 
         manager = OpManager()
         name = "fl_qwen4_hc_gate_mix"
         with (
-            patch("vllm_fl.dispatch.builtin_ops.register_builtins", qwen4.register_builtins),
-            patch.object(qwen4, "find_spec", return_value=object()),
+            patch("vllm_fl.dispatch.builtin_ops.register_builtins", component_ops.register_builtins),
+            patch.object(component_ops, "find_spec", return_value=object()),
             with_preference("flagos"),
         ):
             self.assertEqual(manager.get_selected_impl_id(name), "flagos.qwen4")

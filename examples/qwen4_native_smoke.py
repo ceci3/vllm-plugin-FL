@@ -13,9 +13,9 @@ def check_model(model):
     from vllm.platforms import current_platform
     from vllm.platforms.cuda import CudaPlatform
 
+    from vllm_fl.components.gdn import GDNFL, ChunkGatedDeltaRuleFL
+    from vllm_fl.components.moe import RoutedExpertsFL, SoftmaxRouterFL
     from vllm_fl.dispatch.config.utils import get_platform_name
-    from vllm_fl.models.qwen4_exp.gdn import GDNFL, ChunkGatedDeltaRuleFL
-    from vllm_fl.models.qwen4_exp.moe import SoftmaxRouterFL
     from vllm_fl.platform import PlatformFL
 
     assert type(current_platform) is PlatformFL, type(current_platform)
@@ -32,9 +32,9 @@ def check_model(model):
     linear = backbone.layers[0].linear_attn
     assert isinstance(linear, GDNFL)
     assert isinstance(linear.chunk_gated_delta_rule, ChunkGatedDeltaRuleFL)
-    assert linear.chunk_gated_delta_rule.managed
+    assert isinstance(backbone.layers[0].mlp.experts.routed_experts, RoutedExpertsFL)
     router = backbone.layers[0].mlp.experts.router
-    assert isinstance(router, SoftmaxRouterFL) and router.managed
+    assert isinstance(router, SoftmaxRouterFL)
     for layer in backbone.layers[1:]:
         assert layer.self_attn.topk_indices_buffer is buffer
     return type(model).__module__
@@ -194,7 +194,7 @@ def main():
                 if op == "chunk_gated_delta_rule_fwd":
                     op = "chunk_gated_delta_rule"
                 if op not in ("moe_sum", "topk_softmax"):
-                    op = "fl_qwen4_" + op
+                    op = ("fl_qwen4_" if op.startswith("qsa_") else "fl_gdn_") + op
                 assert op in manager._called_ops, op
                 if args.native:
                     assert manager._called_ops[op] == "vendor.cuda", op

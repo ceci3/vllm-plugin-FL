@@ -15,13 +15,16 @@ def _initialize_fl_runtime(rank: int) -> None:
     """Install FL dispatch hooks before model/operator construction."""
     from vllm.platforms import current_platform
 
-    # CUDA keeps vLLM's in-tree layers. FlagGems and the FL model ops still
-    # run on CUDA without importing the empty-wheel MoE patches.
+    from vllm_fl.components import register_components
+
+    # Allow device-specific registrations to claim their layers first.
     if not current_platform.is_cuda():
         from vllm_fl.ops.custom_ops import register_oot_ops
 
         patch_mm_encoder_attention()
         register_oot_ops()
+
+    register_components()
 
     if not fl_envs.USE_FLAGGEMS:
         return
