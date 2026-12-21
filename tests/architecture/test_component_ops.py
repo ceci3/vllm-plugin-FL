@@ -26,8 +26,14 @@ class TestComponentOps(unittest.TestCase):
             state = initial.clone()
             with with_preference(policy):
                 y = causal_conv1d_fn(
-                    x.T, weight, None, conv_states=state, query_start_loc=starts,
-                    cache_indices=slots, has_initial_state=mask, activation="silu",
+                    x.T,
+                    weight,
+                    None,
+                    conv_states=state,
+                    query_start_loc=starts,
+                    cache_indices=slots,
+                    has_initial_state=mask,
+                    activation="silu",
                 )
                 prefill = state.clone()
                 buf = step.clone()
@@ -60,20 +66,53 @@ class TestComponentOps(unittest.TestCase):
                 values, indices = logits.topk(2, dim=1)
                 torch.testing.assert_close(weights, values.softmax(dim=1))
                 torch.testing.assert_close(ids.long(), indices)
-                torch.testing.assert_close(rows, torch.arange(
-                    34, device="cuda", dtype=torch.int32
-                ).view(2, 17).T)
+                torch.testing.assert_close(
+                    rows,
+                    torch.arange(34, device="cuda", dtype=torch.int32).view(2, 17).T,
+                )
+
+    def test_per_op_order_and_input_constraints(self):
+        from vllm_fl.dispatch import (
+            SelectionPolicy,
+            get_default_manager,
+            policy_context,
+        )
+        from vllm_fl.dispatch.bindings import store_cache_rows
+
+        policy = SelectionPolicy.from_dict(
+            prefer="vendor",
+            per_op_order={"fl_qwen4_qsa_store_cache_rows": ["flagos"]},
+        )
+        manager = get_default_manager()
+        with policy_context(policy):
+            self.assertEqual(
+                manager.get_selected_impl_id("fl_qwen4_qsa_store_cache_rows"),
+                "flagos.qwen4",
+            )
+            self.assertEqual(manager.get_selected_impl_id("moe_sum"), "vendor.cuda")
+            # A policy that excludes native providers must not write an
+            # unsupported cache, even when the global preference is vendor.
+            cache = torch.zeros(2, device="cuda", dtype=torch.float32)
+            with self.assertRaisesRegex(RuntimeError, "requires a native provider"):
+                store_cache_rows(cache, None, None)
+            self.assertFalse(cache.any())
 
     def test_unsupported_inputs_stay_native(self):
+        from importlib import import_module
+
+        from vllm.model_executor.layers.mamba.ops import causal_conv1d as conv
+
         from vllm_fl.dispatch import bindings as b
+
+        prep = import_module("vllm.models.qwen4_exp.nvidia.ops.qsa_prepare")
 
         x = torch.empty(2, 4, device="cuda", dtype=torch.bfloat16)
         with (
             patch.object(b, "resolve_op", side_effect=AssertionError),
-            patch.object(b, "native_prepare") as prepare,
-            patch.object(b.conv, "causal_conv1d_update") as update,
+            patch.object(prep, "qsa_prepare") as prepare,
+            patch.object(conv, "causal_conv1d_update") as update,
             patch.object(b.router, "get_moe_padding_mask", return_value=x),
-            patch.object(b, "_native_topk") as topk,
+            patch.object(b.router, "vllm_topk_softmax") as topk,
             patch.object(b.TritonExperts, "moe_sum") as reduce,
         ):
             b.qsa_prepare(main_kv_cache=x.view(torch.float8_e4m3fn), main_qkv=x)
@@ -98,8 +137,17 @@ class TestComponentOps(unittest.TestCase):
         expected[1, 0, 0] = rows[2]
         for policy, provider in (("flagos", "flagos.qwen4"), ("vendor", "vendor.cuda")):
             with with_preference(policy):
-                for op in ("qsa_prepare", "qsa_store_cache_rows",
-                           "causal_conv1d_fn", "causal_conv1d_update"):
+                for op in (
+                    "grouped_norm",
+                    "hc_gate_mix",
+                    "hc_combine",
+                    "hc_combine_norm",
+                    "ple_gate",
+                    "qsa_prepare",
+                    "qsa_store_cache_rows",
+                    "causal_conv1d_fn",
+                    "causal_conv1d_update",
+                ):
                     self.assertEqual(
                         manager.get_selected_impl_id("fl_qwen4_" + op), provider
                     )

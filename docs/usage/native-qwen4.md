@@ -70,11 +70,19 @@ on a checkpoint, MTP decoding or performance.
 
 ## QSA, GDN and MoE dispatch
 
-On CUDA with FlagGems enabled, constructing the FL decoder binds the Qwen4
-indexer, Qwen GDN convolution and softmax router functions once per worker
-process. Any other users of those module functions in the same process see
-the same bindings. The MoE reduction override applies only to layers whose
-expert class is the upstream TritonExperts. No component forward is copied.
+On CUDA, the component factory builds the same FL layers for both policies.
+The QSA owner keeps upstream projections, metadata and cache registration.
+Its indexer adapts the prepare and store calls inside the upstream selection
+loop. GDN adapts standalone convolutions, including mixed prefill/decode,
+and reuses vLLM's recurrence kernels. The standard softmax router and Triton
+expert reduction belong to the individual MoE layer. Constructing the model
+leaves vLLM module functions unchanged.
+
+OpManager resolves each managed call before launch. Input constraints limit
+the candidates to native providers when necessary. If the per-op order
+excludes those providers, the call fails before a cache or state write.
+Fused GDN prefill and speculative batches use upstream orchestration.
+QSA sparse attention, recurrence and expert GEMMs remain upstream.
 
 | OpManager key | FlagGems path | Upstream path |
 | --- | --- | --- |
@@ -85,12 +93,20 @@ expert class is the upstream TritonExperts. No component forward is copied.
 | `topk_softmax` | Dense, unmasked routing with at most 32 selections and 1024 experts | Masked routing |
 | `moe_sum` | Ordinary Triton expert reduction | Expert maps |
 
-Use `op_backends` to order providers per key. The CUDA provider calls the
-original operation. Stateful calls resolve before launch and do not retry a
-failed write. QSA sparse attention, GDN recurrence and both expert GEMMs
-remain upstream. Run the following additional check to cover unfused QSA
-writes, width-three convolution and routing without padding masks.
+The same preference applies to the five iHC and PLE keys
+(`fl_qwen4_grouped_norm`, `fl_qwen4_hc_gate_mix`, `fl_qwen4_hc_combine`,
+`fl_qwen4_hc_combine_norm`, `fl_qwen4_ple_gate`). Use `op_backends` or
+`VLLM_FL_PER_OP` to override individual keys, for example
+`VLLM_FL_PER_OP='moe_sum=vendor|flagos'`.
+
+The smoke test checks that the original five vLLM function objects survive
+model construction and generation. The unfused case uses width-three
+convolution, chunked prefill and unmasked routing. The native checks require
+CUDA selection through OpManager and zero calls to the monitored FlagGems
+implementations.
 
 ```bash
 python examples/qwen4_native_smoke.py --unfused
+python examples/qwen4_native_smoke.py --native
+python examples/qwen4_native_smoke.py --native --unfused
 ```

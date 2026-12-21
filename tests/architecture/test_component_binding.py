@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import unittest
-from unittest.mock import patch
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from vllm_fl.components.layers import Backend, ComponentFactory, LayerSpec
 from vllm_fl.models.qwen4_exp.components import FACTORY
@@ -38,7 +38,7 @@ class TestLayerBinding(unittest.TestCase):
         ):
             self.assertIs(bound["qsa"].load(), resolve.return_value)
             resolve.assert_called_once_with("example.CustomQSA")
-        self.assertEqual(bound["moe"].name, "upstream.moe")
+        self.assertEqual(bound["moe"].name, "moe")
 
     def test_indexed_attention_and_mega_moe(self):
         config = SimpleNamespace(ple_layer_ids=[], indexer_n_heads=4)

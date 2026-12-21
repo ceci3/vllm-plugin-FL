@@ -131,19 +131,6 @@ def _ple_gate(
     return ple.ple_gate(key, value, hidden, norm_key, norm_query, norm_conv, eps)
 
 
-def bind_component_ops(mlp):
-    """Install CUDA consumer bindings before vLLM builds the expert kernel."""
-    from vllm.platforms import current_platform
-
-    from vllm_fl.utils import use_flaggems
-
-    if current_platform.is_cuda() and use_flaggems():
-        from .bindings import bind_experts, bind_qwen4_ops
-
-        bind_qwen4_ops()
-        bind_experts(mlp)
-
-
 def _prepare(*args, **kwargs):
     try:
         from flaggems_vllm.ops.qwen4.qsa_prepare import _qsa_prepare_uncached
@@ -162,6 +149,7 @@ def _store_cache_rows(*args, **kwargs):
 
 def _conv(name, *args, **kwargs):
     import flaggems_vllm
+
     from vllm.v1.attention.backends.utils import NULL_BLOCK_ID
 
     kwargs.setdefault("null_block_id", NULL_BLOCK_ID)
@@ -177,9 +165,9 @@ def _conv(name, *args, **kwargs):
 
 def _native(name, *args, **kwargs):
     if name == "qsa_store_cache_rows":
-        from .bindings import native_store
+        from vllm.models.qwen4_exp.nvidia.ops.qsa import qsa_store_cache_rows
 
-        return native_store(*args, **kwargs)
+        return qsa_store_cache_rows(*args, **kwargs)
     if name == "qsa_prepare":
         from vllm.models.qwen4_exp.nvidia.ops.qsa_prepare import qsa_prepare
 
@@ -199,8 +187,8 @@ def _native(name, *args, **kwargs):
     return getattr(hc, name)(*args, **kwargs)
 
 
-def register_builtins(registry):
-    available = find_spec("flaggems_vllm") is not None
+def providers():
+    """Share the operator names and upstream functions with native backends."""
     for name, optimized in (
         ("grouped_norm", _grouped_gemma_rmsnorm),
         ("hc_gate_mix", _hc_gate_mix),
@@ -214,19 +202,18 @@ def register_builtins(registry):
     ):
         op = f"fl_qwen4_{name}"
         native = partial(_native, "grouped_gemma_rmsnorm" if name == "grouped_norm" else name)
+        yield op, native, optimized
+
+
+def register_builtins(registry):
+    available = find_spec("flaggems_vllm") is not None
+    for op, native, optimized in providers():
         registry.register_impl(
             OpImpl(
                 op, "upstream.vllm", BackendImplKind.REFERENCE, native,
                 priority=BackendPriority.REFERENCE,
             )
         )
-        if name.startswith(("qsa_", "causal_conv1d")):
-            registry.register_impl(
-                OpImpl(
-                    op, "vendor.cuda", BackendImplKind.VENDOR, native,
-                    vendor="cuda", priority=BackendPriority.VENDOR,
-                )
-            )
         if available:
             registry.register_impl(
                 OpImpl(

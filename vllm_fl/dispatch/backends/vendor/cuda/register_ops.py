@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import functools
 
-from vllm_fl.dispatch.types import OpImpl, BackendImplKind, BackendPriority
+from vllm_fl.dispatch.types import BackendImplKind, BackendPriority, OpImpl
 
 
 def _bind_is_available(fn, is_available_fn):
@@ -32,6 +32,7 @@ def register_builtins(registry) -> None:
         registry: Registry to register into
     """
     from .cuda import CudaBackend
+    from vllm_fl.dispatch.qwen4 import providers as qwen4_providers
 
     backend = CudaBackend()
     is_avail = backend.is_available
@@ -128,4 +129,15 @@ def register_builtins(registry) -> None:
         ),
     ]
 
+    impls.extend(
+        OpImpl(
+            op_name=op,
+            impl_id="vendor.cuda",
+            kind=BackendImplKind.VENDOR,
+            fn=_bind_is_available(native, is_avail),
+            vendor="cuda",
+            priority=BackendPriority.VENDOR,
+        )
+        for op, native, _ in qwen4_providers()
+    )
     registry.register_many(impls)

@@ -35,8 +35,14 @@ def check_model(model):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--unfused", action="store_true", help="Exercise standalone kernels")
-    unfused = parser.parse_args().unfused
+    parser.add_argument(
+        "--unfused", action="store_true", help="Exercise standalone kernels"
+    )
+    parser.add_argument("--native", action="store_true", help="Prefer native CUDA ops")
+    args = parser.parse_args()
+    unfused = args.unfused
+    if args.native:
+        os.environ["VLLM_FL_PREFER"] = "vendor"
     if unfused:
         os.environ["VLLM_MOE_SKIP_PADDING"] = "0"
     os.environ["HF_HUB_OFFLINE"] = "1"
@@ -44,6 +50,7 @@ def main():
     # Inspect the live model without serializing callables across processes.
     os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
     from transformers import Qwen4ExpTextConfig
+
     from vllm import LLM, SamplingParams
 
     tp = int(os.getenv("WORLD_SIZE", "1"))
@@ -82,6 +89,21 @@ def main():
         max_position_embeddings=512,
         architectures=["Qwen4ExpForCausalLM"],
     )
+    from vllm.model_executor.layers.fused_moe.router import fused_topk_router
+    from vllm.model_executor.layers.mamba.gdn import qwen_gdn_linear_attn
+    from vllm.models.qwen4_exp.nvidia import qsa_indexer
+    from vllm.models.qwen4_exp.nvidia.ops import qsa
+
+    originals = [
+        (module, name, getattr(module, name))
+        for module, name in (
+            (qsa_indexer, "qsa_prepare"),
+            (qsa, "qsa_store_cache_rows"),
+            (qwen_gdn_linear_attn, "causal_conv1d_fn"),
+            (qwen_gdn_linear_attn, "causal_conv1d_update"),
+            (fused_topk_router, "vllm_topk_softmax"),
+        )
+    ]
     with tempfile.TemporaryDirectory() as path:
         config.save_pretrained(path)
         llm = LLM(
@@ -97,29 +119,40 @@ def main():
             attention_backend="FLASH_ATTN",
             max_model_len=128,
             max_num_seqs=2,
-            max_num_batched_tokens=128,
+            max_num_batched_tokens=5 if unfused else 128,
             gpu_memory_utilization=0.15,
             disable_log_stats=True,
         )
         model_type = llm.apply_model(check_model)
         assert model_type == ["vllm_fl.models.qwen4_exp.model"], model_type
-        prompts = [{"prompt_token_ids": [1, 2, 3]}, {"prompt_token_ids": [8, 9]}]
+        # In the unfused case the second prompt spans two scheduler steps.
+        prompts = [
+            {"prompt_token_ids": [1, 2, 3]},
+            {"prompt_token_ids": [8, 9, 10, 11] if unfused else [8, 9]},
+        ]
         params = SamplingParams(temperature=0, max_tokens=3, ignore_eos=True)
         import flag_gems
         import flaggems_vllm as gems
-
         from flaggems_vllm.ops.qwen4 import hyperconnection as hc
+
         from vllm.distributed import get_tp_group
 
         from vllm_fl.dispatch import get_default_manager
 
         prepare = import_module("flaggems_vllm.ops.qwen4.qsa_prepare")
         manager = get_default_manager()
-        assert flag_gems.all_registered_ops()
-        assert manager.get_selected_impl_id("fl_qwen4_hc_gate_mix") == "flagos.qwen4"
+        if not args.native:
+            assert flag_gems.all_registered_ops()
+        provider = "vendor.cuda" if args.native else "flagos.qwen4"
+        assert manager.get_selected_impl_id("fl_qwen4_hc_gate_mix") == provider
         with ExitStack() as stack:
+            resolved = stack.enter_context(
+                patch.object(manager, "resolve", wraps=manager.resolve)
+            )
             kernels = {
-                name: stack.enter_context(patch.object(mod, name, wraps=getattr(mod, name)))
+                name: stack.enter_context(
+                    patch.object(mod, name, wraps=getattr(mod, name))
+                )
                 for mod, name in (
                     (prepare, "_qsa_prepare_uncached"),
                     (gems, "qsa_store_cache_rows"),
@@ -136,7 +169,9 @@ def main():
                 cx = get_tp_group().device_communicator.pyflagcx_comm
                 assert cx.available and not cx.disabled
                 reduce = stack.enter_context(
-                    patch.object(cx.flagcx, "flagcxAllReduce", wraps=cx.flagcx.flagcxAllReduce)
+                    patch.object(
+                        cx.flagcx, "flagcxAllReduce", wraps=cx.flagcx.flagcxAllReduce
+                    )
                 )
             outputs = llm.generate(prompts, params, use_tqdm=False)
             print("FlagGems kernels", {k: v.call_count for k, v in kernels.items()})
@@ -144,16 +179,29 @@ def main():
             # standalone prefill convolution and top-k kernels respectively.
             required = ["causal_conv1d_update", "moe_sum"]
             if unfused:
-                required.extend(["qsa_store_cache_rows", "causal_conv1d_fn", "topk_softmax"])
+                required.extend(
+                    ["qsa_store_cache_rows", "causal_conv1d_fn", "topk_softmax"]
+                )
             else:
                 required.append("_qsa_prepare_uncached")
             for name in required:
-                assert kernels[name].called, name
-            assert gate.called
+                op = "qsa_prepare" if name == "_qsa_prepare_uncached" else name
+                if op not in ("moe_sum", "topk_softmax"):
+                    op = "fl_qwen4_" + op
+                assert any(c.args[0] == op for c in resolved.call_args_list), op
+                if args.native:
+                    assert manager.get_selected_impl_id(op) == "vendor.cuda", op
+                else:
+                    assert kernels[name].called, name
+            if args.native:
+                assert not any(kernel.called for kernel in kernels.values())
+            assert gate.called != args.native
             print("FlagGems HC calls", gate.call_count)
             if tp > 1:
                 assert reduce.called
                 print("FlagCX all-reduce calls", reduce.call_count)
+        for module, name, original in originals:
+            assert getattr(module, name) is original, name
         assert len(outputs) == 2
         for output in outputs:
             ids = output.outputs[0].token_ids
