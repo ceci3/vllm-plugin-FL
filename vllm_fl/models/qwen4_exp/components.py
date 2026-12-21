@@ -1,21 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Qwen4Exp backend catalog. Keep device-specific imports lazy."""
+"""Qwen4Exp backend catalog. Resolve FL classes lazily, independent of kernel policy."""
 
 from vllm_fl.components.layers import Backend, ComponentFactory
 
 
 def _gdn():
-    from vllm.platforms import current_platform
+    from .gdn import GDNFL
 
-    if current_platform.is_cuda():
-        from .gdn import GDNFL
-
-        return GDNFL
-    from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import (
-        QwenGatedDeltaNetAttention,
-    )
-
-    return QwenGatedDeltaNetAttention
+    return GDNFL
 
 
 def _gqa():
@@ -31,25 +23,15 @@ def _qsa():
     override = getattr(type(current_platform), "qwen4_qsa_cls", None)
     if override:
         return resolve_obj_by_qualname(override)
-    if current_platform.is_cuda():
-        from .qsa import QSAFL
+    from .qsa import QSAFL
 
-        return QSAFL
-    from vllm.models.qwen4_exp.nvidia.model import Qwen4ExpQSAAttention
-
-    return Qwen4ExpQSAAttention
+    return QSAFL
 
 
 def _moe():
-    from vllm.platforms import current_platform
+    from .moe import SparseMoEFL
 
-    if current_platform.is_cuda():
-        from .moe import SparseMoEFL
-
-        return SparseMoEFL
-    from vllm.models.qwen4_exp.nvidia.model import Qwen4ExpSparseMoeBlock
-
-    return Qwen4ExpSparseMoeBlock
+    return SparseMoEFL
 
 
 def _mega_moe():

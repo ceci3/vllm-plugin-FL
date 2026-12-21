@@ -27,6 +27,20 @@ class TestLayerBinding(unittest.TestCase):
     def test_mtp_explicit_type(self):
         self.assertEqual(self.spec(80).components(), ("qsa", "moe", "ihc"))
 
+    def test_default_layers_need_no_cuda_platform_probe(self):
+        from vllm_fl.models.qwen4_exp.gdn import GDNFL
+        from vllm_fl.models.qwen4_exp.moe import SparseMoEFL
+        from vllm_fl.models.qwen4_exp.qsa import QSAFL
+
+        # No CUDA query or vendor identity on the simulated platform.
+        with patch("vllm.platforms.current_platform", SimpleNamespace()):
+            sparse = FACTORY.build(self.spec())
+            linear = FACTORY.build(self.spec(1, "linear_attention"))
+        self.assertIs(sparse["qsa"], QSAFL)
+        self.assertIs(linear["gdn"], GDNFL)
+        self.assertIs(sparse["moe"], SparseMoEFL)
+        self.assertIs(linear["moe"], SparseMoEFL)
+
     def test_qsa_override_only_changes_the_attention_class(self):
         class CustomPlatform:
             qwen4_qsa_cls = "example.CustomQSA"

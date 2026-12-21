@@ -4,7 +4,7 @@
 
 from vllm.model_executor.layers.mamba.gdn import qwen_gdn_linear_attn as gdn
 
-from .ops import causal_conv1d_fn, causal_conv1d_update
+from . import ops
 
 
 class GDNFL(gdn.QwenGatedDeltaNetAttention):
@@ -33,18 +33,9 @@ class GDNFL(gdn.QwenGatedDeltaNetAttention):
 
         num_tokens = metadata.num_actual_tokens
         x = mixed_qkv[:num_tokens]
-        state = self._conv_state()
-        weight = self.conv1d.weight.squeeze(1)
         if not metadata.num_prefills:
-            conv = causal_conv1d_update(
-                x,
-                state,
-                weight,
-                self.conv1d.bias,
-                self.activation,
-                conv_state_indices=metadata.non_spec_state_indices_tensor[:num_tokens],
-                validate_data=True,
-            )
+            indices = metadata.non_spec_state_indices_tensor[:num_tokens]
+            conv = self._update_conv(x, indices, validate_data=True)
             self._decode_rows(
                 conv,
                 a[:num_tokens],
@@ -53,6 +44,9 @@ class GDNFL(gdn.QwenGatedDeltaNetAttention):
                 metadata,
             )
             return
+
+        state = self._conv_state()
+        weight = self.conv1d.weight.squeeze(1)
         if (
             not metadata.num_decodes
             and self.conv1d.bias is None
@@ -63,7 +57,7 @@ class GDNFL(gdn.QwenGatedDeltaNetAttention):
         ):
             return super()._forward_core(mixed_qkv, b, a, core_attn_out)
 
-        conv = causal_conv1d_fn(
+        conv = ops.causal_conv1d_fn(
             x.T,
             weight,
             self.conv1d.bias,
@@ -84,11 +78,23 @@ class GDNFL(gdn.QwenGatedDeltaNetAttention):
                 core_attn_out[:num_decode],
                 metadata,
             )
+        self._prefill_rows(
+            conv[num_decode:],
+            a[num_decode:num_tokens],
+            b[num_decode:num_tokens],
+            core_attn_out[num_decode:num_tokens],
+            metadata,
+            state,
+            x,
+        )
+
+    def _prefill_rows(self, conv, a, b, out, metadata, state, x):
+        # Checkpoint export needs the full pre-convolution batch.
         flash = self.gdn_prefill_backend == "flashinfer"
         q, k, v, g, beta = gdn.fused_post_conv_prep(
-            conv_output=conv[num_decode:],
-            a=a[num_decode:num_tokens],
-            b=b[num_decode:num_tokens],
+            conv_output=conv,
+            a=a,
+            b=b,
             A_log=self.A_log,
             dt_bias=self.dt_bias,
             num_k_heads=self.num_k_heads // self.tp_size,
@@ -111,7 +117,7 @@ class GDNFL(gdn.QwenGatedDeltaNetAttention):
                 ssm_state=ssm,
                 conv_state=state,
                 conv_input=x,
-                output=core_attn_out[num_decode:num_tokens],
+                output=out,
             )
         elif metadata.checkpoint is not None:
             output, last = self._forward_triton_prefill_with_checkpoints(
@@ -146,7 +152,7 @@ class GDNFL(gdn.QwenGatedDeltaNetAttention):
         if self.use_replayssm and self._plans_replayssm_decode:
             self._replayssm_ring_start.index_fill_(0, indices.long(), 0)
         if not flash:
-            core_attn_out[num_decode:num_tokens] = output.squeeze(0)
+            out = output.squeeze(0)
 
     def _decode_rows(self, x, a, b, out, metadata):
         indices = metadata.non_spec_state_indices_tensor
@@ -177,20 +183,23 @@ class GDNFL(gdn.QwenGatedDeltaNetAttention):
         )
         out.copy_(decoded.squeeze(0))
 
-    def _forward_core_decode_non_spec(
-        self, mixed_qkv, b, a, core_attn_out, attn_metadata
-    ):
-        num_tokens = attn_metadata.num_actual_tokens
-        indices = attn_metadata.non_spec_state_indices_tensor[:num_tokens]
-        x = causal_conv1d_update(
-            mixed_qkv[:num_tokens],
+    def _update_conv(self, x, indices, *, validate_data):
+        return ops.causal_conv1d_update(
+            x,
             self._conv_state(),
             self.conv1d.weight.squeeze(1),
             self.conv1d.bias,
             self.activation,
             conv_state_indices=indices,
-            validate_data=False,
+            validate_data=validate_data,
         )
+
+    def _forward_core_decode_non_spec(
+        self, mixed_qkv, b, a, core_attn_out, attn_metadata
+    ):
+        num_tokens = attn_metadata.num_actual_tokens
+        indices = attn_metadata.non_spec_state_indices_tensor[:num_tokens]
+        x = self._update_conv(mixed_qkv[:num_tokens], indices, validate_data=False)
         out = core_attn_out[:num_tokens].unsqueeze(1)
         if self.use_replayssm:
             return self._replayssm_decode(

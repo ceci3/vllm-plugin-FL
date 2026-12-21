@@ -70,11 +70,16 @@ on a checkpoint, MTP decoding or performance.
 
 ## QSA, GDN and MoE dispatch
 
-On CUDA, the component factory builds the same FL layers for both policies.
+The factory defaults to QSAFL, GDNFL and SparseMoEFL for both policies without
+probing CUDA. A platform can still supply a QSA class for a different cache
+layout. These defaults require compatible upstream Qwen4Exp modules.
+The H100 checks cover NVIDIA only.
+
 The QSA owner keeps upstream projections, metadata and cache registration.
-Its indexer adapts the prepare and store calls inside the upstream selection
-loop. GDN adapts standalone convolutions, including mixed prefill/decode,
-and reuses vLLM's recurrence kernels. The standard softmax router and Triton
+Its indexer prepares queries and writes caches before optional top-k selection,
+including steps that reuse earlier indices. GDN runs one convolution for a
+mixed batch and feeds the decode and prefill slices to vLLM's recurrence
+kernels. The standard softmax router and Triton
 expert reduction belong to the individual MoE layer. Constructing the model
 leaves vLLM module functions unchanged.
 

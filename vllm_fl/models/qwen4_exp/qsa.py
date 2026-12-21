@@ -18,7 +18,7 @@ from vllm.models.qwen4_exp.nvidia.qsa_indexer import (
     canonical_qsa_rope_positions,
 )
 
-from .ops import qsa_prepare, store_cache_rows
+from . import ops
 
 
 class QSAFL(Qwen4ExpQSAAttention):
@@ -75,6 +75,20 @@ class _Indexer(QSAIndexer):
                 block_indices=block_indices,
             )
 
+        q, main_outputs = self._prepare_index(
+            projected_qk, positions, metadata, attn, qkv, slot_mapping, main_kv_cache
+        )
+        if self.skip_topk:
+            if out is None:
+                raise RuntimeError("QSA top-k reuse requires an output buffer")
+        else:
+            out = self._select(q, metadata[1], block_indices, out)
+        return out, main_outputs
+
+    def _prepare_index(
+        self, projected_qk, positions, metadata, attn, qkv, slot_mapping, main_kv_cache
+    ):
+        """Prepare queries and update the caches even on top-k reuse steps."""
         raw_metadata, compressed_metadata = metadata
         num_tokens = raw_metadata.num_actual_tokens
         projected_qk = projected_qk[:num_tokens]
@@ -105,7 +119,7 @@ class _Indexer(QSAIndexer):
             main_kv_cache = main_kv_cache.transpose(1, 2)
             if attn.kv_cache_dtype in ("fp8", "fp8_e4m3"):
                 main_kv_cache = main_kv_cache.view(torch.float8_e4m3fn)
-            main_outputs = qsa_prepare(
+            main_outputs = ops.qsa_prepare(
                 projected_q,
                 raw_keys,
                 positions,
@@ -179,28 +193,27 @@ class _Indexer(QSAIndexer):
                 first_positions,
                 compressed_keys,
             )
-            store_cache_rows(
+            ops.store_cache_rows(
                 compressed_key_cache,
                 compressed_metadata.slot_mapping,
                 compressed_keys,
             )
-            store_cache_rows(
+            ops.store_cache_rows(
                 raw_key_cache,
                 raw_metadata.slot_mapping,
                 raw_keys,
             )
             if rope_position_cache is not None:
-                store_cache_rows(
+                ops.store_cache_rows(
                     rope_position_cache,
                     raw_metadata.slot_mapping,
                     position_rows,
                 )
+        return q, main_outputs
 
-        if self.skip_topk:
-            if out is None:
-                raise RuntimeError("QSA top-k reuse requires an output buffer")
-            return out, main_outputs
-
+    def _select(self, q, compressed_metadata, block_indices, out):
+        num_tokens = q.shape[0]
+        compressed_key_cache = self.compressed_key_cache.kv_cache
         if out is None:
             out = torch.empty(
                 num_tokens,
@@ -257,4 +270,4 @@ class _Indexer(QSAIndexer):
             self.token_topk,
             out,
         )
-        return out, main_outputs
+        return out

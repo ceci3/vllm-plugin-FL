@@ -10,12 +10,12 @@ from vllm.model_executor.layers.fused_moe.router.fused_topk_router import (
 )
 from vllm.models.qwen4_exp.nvidia.model import Qwen4ExpSparseMoeBlock
 
-from .ops import moe_sum, topk_softmax
+from . import ops
 
 
 class Qwen4TritonExperts(TritonExperts):
     def moe_sum(self, input, output, topk_ids=None, expert_map=None):
-        return moe_sum(input, output, topk_ids, expert_map)
+        return ops.moe_sum(input, output, topk_ids, expert_map)
 
 
 class _SoftmaxRouter(FusedTopKRouter):
@@ -30,7 +30,7 @@ class _SoftmaxRouter(FusedTopKRouter):
         if not tokens:
             return weights, ids
         rows = torch.empty(shape, dtype=torch.int32, device=device)
-        return topk_softmax(weights, ids, rows, router_logits, self.renormalize)
+        return ops.topk_softmax(weights, ids, rows, router_logits, self.renormalize)
 
 
 class SparseMoEFL(Qwen4ExpSparseMoeBlock):
