@@ -134,7 +134,7 @@ def weak_ref_tensors(value: Any) -> Any:
         current_platform.device_type == "cuda"
         and getattr(current_platform, "vendor_name", None) == "iluvatar"
     ):
-        from vllm_fl.dispatch.backends.vendor.iluvatar.graph import (
+        from vllm_fl.compilation.iluvatar_graph import (
             _weak_ref_iluvatar_tensors,
         )
 

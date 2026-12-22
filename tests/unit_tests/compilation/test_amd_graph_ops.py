@@ -46,7 +46,7 @@ def test_weak_ref_registration_keeps_one_library(monkeypatch, has_native_kernel)
     monkeypatch.setitem(sys.modules, vllm_logger.__name__, vllm_logger)
     spec = importlib.util.spec_from_file_location(
         "_amd_weak_ref_test",
-        ROOT / "vllm_fl/dispatch/backends/vendor/amd/v2_runner_compat.py",
+        ROOT / "vllm_fl/hardware/amd_runner_compat.py",
     )
     compat = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(compat)

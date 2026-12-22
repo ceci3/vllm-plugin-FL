@@ -30,7 +30,11 @@ def _load_definitions(relative_path, names, namespace):
 
 @pytest.fixture
 def adapter():
-    namespace = {"torch": torch, "np": np, "Enum": Enum, "GPUModelRunner": object}
+    from copy import copy
+
+    from vllm.v1.worker.gpu.model_runner import GPUModelRunner
+
+    namespace = {"torch": torch, "copy": copy, "Enum": Enum, "GPUModelRunner": GPUModelRunner}
     _load_definitions(
         "vllm_fl/dispatch/backends/vendor/ascend/impl/attention.py",
         {
@@ -46,7 +50,7 @@ def adapter():
         namespace,
     )
     _load_definitions(
-        "vllm_fl/dispatch/backends/vendor/ascend/worker/model_runner_v2.py",
+        "vllm_fl/worker/ascend_runner.py",
         {"_AscendBlockZeroer", "GPUModelRunnerFLV2"},
         namespace,
     )
@@ -89,6 +93,7 @@ def test_v2_request_update_zeros_then_copies_all_dense_planes(adapter):
     ]
     before = [plane.clone() for plane in planes]
     runner._ascend_block_planes = planes
+    runner._init_kv_zero_meta()
     computed = np.array([0, 0, 0], dtype=np.int32)
     prefill = np.array([3, 8, 2], dtype=np.int32)
     computed_prefill = np.zeros(3, dtype=np.int32)
@@ -110,6 +115,7 @@ def test_v2_request_update_zeros_then_copies_all_dense_planes(adapter):
         kv_cache_block_copies=[(1, 2), (2, 3)],
     )
     runner.update_requests(output)
+    assert output.kv_cache_block_copies == [(1, 2), (2, 3)]
     assert computed.tolist() == [0, 9, 0]
     assert computed_prefill.tolist() == [0, 8, 0]
     assert appends == [((1, ([2],)), {"overwrite": False})]
@@ -136,7 +142,7 @@ def test_v2_runner_uses_real_upstream_v2_mro():
     pytest.importorskip("vllm")
     from vllm.v1.worker.gpu.model_runner import GPUModelRunner as UpstreamV2
 
-    from vllm_fl.dispatch.backends.vendor.ascend.worker.model_runner_v2 import (
+    from vllm_fl.worker.ascend_runner import (
         GPUModelRunnerFLV2,
     )
 

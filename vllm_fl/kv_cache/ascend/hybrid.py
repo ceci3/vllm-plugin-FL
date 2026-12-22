@@ -20,7 +20,6 @@ from vllm.utils.torch_utils import STR_DTYPE_TO_TORCH_DTYPE, get_dtype_size
 from vllm.v1.kv_cache_interface import (
     AttentionSpec,
     MambaSpec,
-    UniformTypeKVCacheSpecs,
 )
 
 
@@ -127,10 +126,9 @@ def _layer_specs(kv_cache_config):
     group_ids = {}
     for group_id, group in enumerate(kv_cache_config.kv_cache_groups):
         for name in group.layer_names:
-            spec = group.kv_cache_spec
-            if isinstance(spec, UniformTypeKVCacheSpecs):
-                spec = spec.kv_cache_specs[name]
-            specs[name] = spec
+            spec = getattr(group, "kv_cache_spec", group)
+            per_layer = getattr(spec, "kv_cache_specs", None)
+            specs[name] = spec if per_layer is None else per_layer[name]
             group_ids[name] = group_id
     return specs, group_ids
 

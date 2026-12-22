@@ -40,18 +40,3 @@ def _register_weak_ref_cuda_kernel() -> None:
     library.impl("weak_ref_tensor", _weak_ref_tensor)
     # A torch.library registration lives as long as its Library object.
     _weak_ref_libraries.append(library)
-
-
-def _no_uva() -> bool:
-    return False
-
-
-def install_v2_runner_compat() -> None:
-    """Prepare the AMD worker before constructing the native V2 runner."""
-    from vllm.v1.worker.gpu import buffer_utils
-
-    _register_weak_ref_cuda_kernel()
-    # The AMD host mapping retains source storage for weight offload. The V2
-    # runner's transient pools instead use the upstream explicit-copy buffers.
-    buffer_utils.is_uva_available = _no_uva
-    logger.info_once("AMD V2 uses explicit-copy input buffers.")

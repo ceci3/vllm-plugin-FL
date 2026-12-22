@@ -217,7 +217,7 @@ other-platform paths retain their own operator dispatch.
 ## Graph behavior and limitations
 
 MUSA graph handling lives in
-[`dispatch/backends/vendor/musa/graph.py`](../../vllm_fl/dispatch/backends/vendor/musa/graph.py).
+[`compilation/musa_graph.py`](../../vllm_fl/compilation/musa_graph.py).
 Capture and replay use `torch.musa.MUSAGraph` directly. Captured inputs stay owned
 by the graph; output views are reconstructed from storage and tensor metadata.
 Stable captured buffers replay. Calls with replacement input allocations execute

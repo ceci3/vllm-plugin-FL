@@ -15,22 +15,26 @@ class PlatformFL(hardware.PlatformBase):
         parallel = vllm_config.parallel_config
         auto_worker = parallel.worker_cls == "auto"
         super().check_and_update_config(vllm_config)
-        if not hardware.native_worker:
-            return
-        if auto_worker:
+        # Only decorate the upstream GPU worker chosen by vLLM. Preserve
+        # explicit workers and platform-specific execution contracts.
+        if auto_worker and parallel.worker_cls == "vllm.v1.worker.gpu_worker.Worker":
             parallel.worker_cls = "vllm_fl.worker.native.NativeWorkerFL"
-        if os.getenv("FLAGCX_PATH"):
+        if cls._uses_cuda_flagcx():
             parallel.disable_custom_all_reduce = True
             vllm_config.compilation_config.pass_config.fuse_allreduce_rms = False
 
     @classmethod
+    def _uses_cuda_flagcx(cls):
+        return cls._enum.name == "CUDA" and bool(os.getenv("FLAGCX_PATH"))
+
+    @classmethod
     def get_device_communicator_cls(cls):
-        if hardware.native_worker and os.getenv("FLAGCX_PATH"):
-            return hardware.communicator
+        if cls._uses_cuda_flagcx():
+            return "vllm_fl.distributed.cuda_flagcx_communicator.CudaFlagcxCommunicatorFL"
         return super().get_device_communicator_cls()
 
     @classmethod
     def use_custom_allreduce(cls):
-        if hardware.native_worker and os.getenv("FLAGCX_PATH"):
+        if cls._uses_cuda_flagcx():
             return False
         return super().use_custom_allreduce()

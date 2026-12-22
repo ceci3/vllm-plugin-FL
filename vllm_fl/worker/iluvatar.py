@@ -2,49 +2,21 @@
 """Iluvatar worker extensions, isolated from other platforms."""
 
 import time
-from types import NoneType
 from typing import Any
 
 import torch
 
-from vllm.distributed.kv_transfer import ensure_kv_transfer_initialized
-from vllm.distributed.parallel_state import get_pp_group, get_tp_group
 from vllm.platforms import current_platform
-from vllm.sequence import IntermediateTensors
-from vllm.tracing import instrument
-from vllm.utils.gpu_sync_debug import with_gpu_sync_check
 from vllm.utils.mem_utils import format_gib
-from vllm.v1.core.sched.output import SchedulerOutput
-from vllm.v1.kv_cache_interface import KVCacheConfig
-from vllm.v1.outputs import AsyncModelRunnerOutput, ModelRunnerOutput
 
-from vllm_fl.dispatch.backends.vendor.iluvatar.patches.worker_compat import (
-    apply_import_compat,
-)
-from vllm_fl.dispatch.io_common import managed_inference_mode
-
-apply_import_compat()
+from vllm_fl.distributed import iluvatar_pipeline
 from vllm_fl.worker.worker import (
-    AsyncIntermediateTensors,
     WorkerFL as BaseWorkerFL,
     logger,
 )
 
 
 class IluvatarWorkerFL(BaseWorkerFL):
-    def init_device(self):
-        from vllm_fl.dispatch.backends.vendor.iluvatar.iluvatar import (
-            apply_worker_patches,
-        )
-
-        apply_worker_patches()
-        super().init_device()
-        from vllm_fl.dispatch.backends.vendor.iluvatar.pipeline import (
-            install_pipeline_transport,
-        )
-
-        install_pipeline_transport(get_pp_group())
-
     def sleep(self, level: int = 1) -> None:
         torch.accelerator.synchronize()
         free_bytes_before_sleep = torch.accelerator.get_memory_info()[0]
@@ -152,89 +124,12 @@ class IluvatarWorkerFL(BaseWorkerFL):
             setattr(self.model_runner, config_name, new_config)
             setattr(self, config_name, new_config)
 
-    @instrument(span_name="Allocate KV cache")
-    def initialize_from_config(self, kv_cache_config: KVCacheConfig) -> None:
-        """Allocate GPU KV cache with the specified kv_cache_config."""
+    def _receive_intermediate(self, group, tp_group):
+        return iluvatar_pipeline.irecv_tensor_dict(group, all_gather_group=tp_group)
 
-        # Update local config with adjusted num blocks after profiling,
-        # so that it's available to the warmup stage.
-        self.cache_config.num_gpu_blocks = kv_cache_config.num_blocks
-
-        # Init kv cache connector here, because it requires
-        # `kv_cache_config`.
-        # NOTE(Kuntai): This need to be done before `initialize_kv_cache`,
-        # because `initialize_kv_cache` will inject kv cache groups not
-        # related to kv cache connector (e.g. kv cache sharing layers).
-        ensure_kv_transfer_initialized(self.vllm_config, kv_cache_config)
-
-        with self._maybe_get_memory_pool_context(tag="kv_cache"):
-            self.model_runner.initialize_kv_cache(kv_cache_config)
-
-        # Build KV-zero metadata outside the CuMem pool so the bookkeeping
-        # GPU tensors (seg_addrs, block-id buffers) use the standard PyTorch
-        # allocator and are not discarded during sleep/wake cycles.
-        if kv_cache_config.needs_kv_cache_zeroing and hasattr(
-            self.model_runner, "_init_kv_zero_meta"
-        ):
-            self.model_runner._init_kv_zero_meta()
-
-    @managed_inference_mode()
-    @with_gpu_sync_check
-    def execute_model(
-        self, scheduler_output: "SchedulerOutput"
-    ) -> ModelRunnerOutput | AsyncModelRunnerOutput | None:
-        # ensure any previous non-blocking PP sends are complete
-        if self._pp_send_work:
-            for handle in self._pp_send_work:
-                handle.wait()
-            self._pp_send_work = []
-
-        intermediate_tensors = None
-        forward_pass = scheduler_output.total_num_scheduled_tokens > 0
-        if forward_pass and not get_pp_group().is_first_rank:
-            tensor_dict, comm_handles, comm_postprocess = (
-                get_pp_group().irecv_tensor_dict(
-                    all_gather_group=get_tp_group(),
-                )
-            )
-            assert tensor_dict is not None
-            intermediate_tensors = AsyncIntermediateTensors(
-                tensor_dict,
-                comm_handles=comm_handles,
-                comm_postprocess=comm_postprocess,
-            )
-
-        with self.annotate_profile(scheduler_output):
-            output = self.model_runner.execute_model(
-                scheduler_output, intermediate_tensors
-            )
-            if (
-                self.use_v2_model_runner
-                and self.model_runner.is_pooling_model
-                and output is None
-            ):
-                output = self.model_runner.pool()  # type: ignore
-            if isinstance(
-                output, ModelRunnerOutput | AsyncModelRunnerOutput | NoneType
-            ):
-                return output
-
-        assert isinstance(output, IntermediateTensors)
-        parallel_config = self.vllm_config.parallel_config
-        assert (
-            parallel_config.distributed_executor_backend != "external_launcher"
-            and not get_pp_group().is_last_rank
+    def _send_intermediate(self, group, tensors, tp_group):
+        handles = iluvatar_pipeline.isend_tensor_dict(
+            group, tensors, all_gather_group=tp_group
         )
-
-        # launch non-blocking send of intermediate tensors
-        handles = get_pp_group().isend_tensor_dict(
-            output.tensors,
-            all_gather_group=get_tp_group(),
-        )
-        # Metadata is reaped by GroupCoordinator; only wait on device sends.
-        self._pp_send_work = handles[1:]
-
-        if self.use_v2_model_runner and self.model_runner.is_pooling_model:
-            self.model_runner.pool()
-
-        return None
+        # GroupCoordinator owns the metadata handle.
+        return handles[1:]

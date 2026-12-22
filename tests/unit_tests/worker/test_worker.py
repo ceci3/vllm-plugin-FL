@@ -2,7 +2,6 @@
 
 """Contract tests for the FL adaptation of vLLM v0.28.0 GPUWorker."""
 
-import importlib
 from types import SimpleNamespace
 
 import pytest
@@ -53,35 +52,14 @@ def test_sunrise_process_group_uses_pccl(monkeypatch):
     assert worker_module._normalize_process_group_backend("gloo") == "gloo"
 
 
-def test_mapped_host_buffers_probe_the_cuda_view_op(monkeypatch):
-    """The V2 UVA buffers need a real mapped-host-memory op, not just pinning."""
-    import torch
+@pytest.mark.parametrize("vendor", ["amd", "iluvatar", "thead", "ascend"])
+def test_unmapped_buffers_use_platform_capability(vendor):
+    from vllm_fl.hardware.legacy_platform import LegacyPlatform
 
-    import vllm.utils.platform_utils as platform_utils
-    import vllm.utils.torch_utils as torch_utils
+    class Device(LegacyPlatform):
+        vendor_name = vendor
 
-    from vllm_fl.dispatch.backends.vendor.thead.patches import v2_runner_compat
-
-    probed = []
-
-    def unavailable_view(tensor):
-        probed.append(tensor)
-        raise RuntimeError("vLLM empty builds do not provide a mapped CUDA view")
-
-    monkeypatch.setattr(
-        torch_utils, "get_accelerator_view_from_cpu_tensor", unavailable_view
-    )
-    monkeypatch.setattr(
-        torch, "zeros", lambda *args, **kwargs: torch.empty(1, dtype=torch.int32)
-    )
-
-    monkeypatch.setattr(platform_utils, "is_uva_available", lambda: False)
-    assert v2_runner_compat.mapped_host_buffers_available() is False
-    assert probed == []
-
-    monkeypatch.setattr(platform_utils, "is_uva_available", lambda: True)
-    assert v2_runner_compat.mapped_host_buffers_available() is False
-    assert len(probed) == 1
+    assert not Device.is_pin_memory_available()
 
 
 @pytest.mark.parametrize(
@@ -131,89 +109,29 @@ def test_worker_keeps_target_lifecycle_contract():
 def test_worker_selects_v1_or_v2_model_runner():
     import inspect
 
+    from vllm_fl.hardware.worker import runner_class
     from vllm_fl.worker.worker import WorkerFL
 
-    source = inspect.getsource(WorkerFL.init_device)
-    assert "GPUModelRunnerV2" in source
-    assert "vllm_fl.worker.model_runner" in source
-    assert "ModelRunnerFL" in source
+    assert "runner_class" in inspect.getsource(WorkerFL.init_device)
+    from vllm.v1.worker.gpu.model_runner import GPUModelRunner
+
+    assert runner_class(SimpleNamespace(device_type="cuda"), True) is GPUModelRunner
 
 
-def test_platform_accepts_v2_model_runner(monkeypatch):
-    from types import SimpleNamespace
+def test_legacy_runner_on_v1_build():
+    from vllm.compilation import monitor
 
-    from vllm.config import CUDAGraphMode
+    from vllm_fl.hardware.worker import runner_class
 
-    from vllm_fl.platform import PlatformFL
-
-    monkeypatch.setattr(PlatformFL, "device_type", "cuda")
-    monkeypatch.setattr(PlatformFL, "vendor_name", "nvidia")
-    parallel_config = SimpleNamespace(
-        worker_cls=None,
-        all2all_backend=None,
-        data_parallel_size=1,
-        tensor_parallel_size=1,
-    )
-    vllm_config = SimpleNamespace(
-        parallel_config=parallel_config,
-        model_config=None,
-        scheduler_config=SimpleNamespace(),
-        cache_config=None,
-        compilation_config=SimpleNamespace(
-            compile_sizes=[],
-            cudagraph_mode=CUDAGraphMode.NONE,
-        ),
-        attention_config=None,
-        use_v2_model_runner=True,
-    )
-
-    PlatformFL.check_and_update_config(vllm_config)
-
-    assert parallel_config.worker_cls == "vllm_fl.worker.worker.WorkerFL"
-
-
-def test_v2_initializes_uva_before_upstream_buffers(monkeypatch):
-    from vllm_fl.dispatch.backends.vendor.iluvatar import iluvatar
-    from vllm_fl.dispatch.backends.vendor.iluvatar.worker import model_runner_v2
-
-    events = []
-    monkeypatch.setattr(iluvatar, "patch_v2_uva", lambda: events.append("uva"))
-    monkeypatch.setattr(
-        model_runner_v2.GPUModelRunner,
-        "__init__",
-        lambda self, config, device: events.append((config, device)),
-    )
-    model_runner_v2.IluvatarGPUModelRunnerV2("config", "device")
-    assert events == ["uva", ("config", "device")]
-
-
-def test_compat_does_not_hide_transitive_import_error(monkeypatch):
-    from vllm_fl.dispatch.backends.vendor.iluvatar.patches import worker_compat
-
-    monkeypatch.setattr(worker_compat, "apply_worker_symbols_032", lambda: None)
-
-    def broken(name):
-        raise ModuleNotFoundError("missing dependency", name="unrelated_dependency")
-
-    monkeypatch.setattr(importlib, "import_module", broken)
-    with pytest.raises(ModuleNotFoundError, match="missing dependency"):
-        worker_compat.apply_import_compat()
-
-
-def test_compat_preserves_existing_old_module(monkeypatch):
-    from vllm_fl.dispatch.backends.vendor.iluvatar.patches import worker_compat
-
-    calls = []
-    monkeypatch.setattr(worker_compat, "apply_worker_symbols_032", lambda: None)
-    monkeypatch.setattr(importlib, "import_module", lambda name: calls.append(name))
-    worker_compat.apply_import_compat()
-    assert calls == ["vllm.model_executor.layers.batch_invariant"]
+    if not hasattr(monitor, "set_cudagraph_capturing_enabled"):
+        pytest.skip("Legacy FL runner requires the V1 graph capture API")
+    assert runner_class(SimpleNamespace(device_type="cuda"), False).__name__ == "ModelRunnerFL"
 
 
 def test_vendor_update_config_synchronizes_worker_and_runner(monkeypatch):
     import vllm.config
 
-    from vllm_fl.dispatch.backends.vendor.iluvatar.worker.worker import IluvatarWorkerFL
+    from vllm_fl.worker.iluvatar import IluvatarWorkerFL
 
     new_config = object()
     monkeypatch.setattr(vllm.config, "update_config", lambda old, values: new_config)
@@ -228,93 +146,13 @@ def test_vendor_update_config_synchronizes_worker_and_runner(monkeypatch):
         worker.update_config({"unsupported": {}})
 
 
-def test_compat_aliases_missing_module_and_is_idempotent(monkeypatch):
-    import sys
+def test_iluvatar_inherits_device_initialization():
+    from vllm_fl.worker.iluvatar import IluvatarWorkerFL
+    from vllm_fl.worker.worker import WorkerFL
 
-    from vllm_fl.dispatch.backends.vendor.iluvatar.patches import worker_compat
-
-    old = "vllm.model_executor.layers.batch_invariant"
-    new = "vllm.model_executor.determinism.batch_invariant"
-    replacement = SimpleNamespace(init_batch_invariance=object())
-    calls = []
-    monkeypatch.delitem(sys.modules, old, raising=False)
-    # Ensure pytest restores the real module after this test mutates the alias.
-    monkeypatch.setitem(sys.modules, old, None)
-    monkeypatch.setattr(worker_compat, "apply_worker_symbols_032", lambda: None)
-
-    def load(name):
-        calls.append(name)
-        if name == old:
-            module = sys.modules.get(old)
-            if module is None:
-                raise ModuleNotFoundError(name, name=old)
-            return module
-        assert name == new
-        return replacement
-
-    monkeypatch.setattr(importlib, "import_module", load)
-    worker_compat.apply_import_compat()
-    worker_compat.apply_import_compat()
-    assert sys.modules[old] is replacement
-    assert calls == [old, new, old]
-
-
-def test_worker_installs_pipeline_after_base_initialization(monkeypatch):
-    from vllm_fl.dispatch.backends.vendor.iluvatar import iluvatar, pipeline
-    from vllm_fl.dispatch.backends.vendor.iluvatar.worker import worker
-
-    events = []
-    group = object()
-    monkeypatch.setattr(
-        iluvatar, "apply_worker_patches", lambda: events.append("patch")
-    )
-    monkeypatch.setattr(
-        worker.BaseWorkerFL, "init_device", lambda self: events.append("base")
-    )
-    monkeypatch.setattr(worker, "get_pp_group", lambda: group)
-    monkeypatch.setattr(
-        pipeline, "install_pipeline_transport", lambda value: events.append(value)
-    )
-    object.__new__(worker.IluvatarWorkerFL).init_device()
-    assert events == ["patch", "base", group]
-
-
-@pytest.mark.parametrize("vendor", [None, "nvidia", "ascend", "iluvatar"])
-def test_shared_v2_route_preserves_upstream_for_other_platforms(vendor):
-    import ast
-    import inspect
-
-    from vllm.v1.worker.gpu.model_runner import GPUModelRunner
-
-    from vllm_fl.dispatch.backends.vendor.iluvatar.worker.model_runner_v2 import (
-        IluvatarGPUModelRunnerV2,
-    )
-    from vllm_fl.worker import worker
-
-    # Execute the production routing block without allocating GPU worker state.
-    tree = ast.parse(inspect.getsource(worker))
-    routes = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.If)
-        and any(
-            isinstance(child, ast.ImportFrom)
-            and child.module
-            == "vllm_fl.dispatch.backends.vendor.iluvatar.worker.model_runner_v2"
-            for child in node.body
-        )
-    ]
-    assert len(routes) == 1
-    platform = (
-        SimpleNamespace() if vendor is None else SimpleNamespace(vendor_name=vendor)
-    )
-    namespace = {"current_platform": platform, "GPUModelRunnerV2": GPUModelRunner}
-    exec(  # noqa: S102 - execute only the production runner selection block
-        compile(ast.Module(body=routes, type_ignores=[]), worker.__file__, "exec"),
-        namespace,
-    )
-    expected = IluvatarGPUModelRunnerV2 if vendor == "iluvatar" else GPUModelRunner
-    assert namespace["GPUModelRunnerV2"] is expected
+    assert IluvatarWorkerFL.init_device is WorkerFL.init_device
+    assert IluvatarWorkerFL.execute_model is WorkerFL.execute_model
+    assert IluvatarWorkerFL.initialize_from_config is WorkerFL.initialize_from_config
 
 
 @pytest.mark.parametrize("vendor", [False, True])
@@ -327,14 +165,14 @@ def test_pooling_pipeline_state_is_consumed(
     from contextlib import nullcontext
     from unittest.mock import Mock
 
-    from vllm_fl.dispatch.backends.vendor.iluvatar.worker import worker as iluvatar
-    from vllm_fl.worker import worker as shared
+    from vllm_fl.worker import iluvatar, worker as shared
 
-    module = iluvatar if vendor else shared
-    cls = module.IluvatarWorkerFL if vendor else module.WorkerFL
+    module = shared
+    cls = iluvatar.IluvatarWorkerFL if vendor else shared.WorkerFL
     group = SimpleNamespace(
         is_first_rank=True,
         is_last_rank=last_rank,
+        device_communicator=None,
         isend_tensor_dict=Mock(return_value=[Mock(), Mock()]),
     )
     monkeypatch.setattr(module, "get_pp_group", lambda: group)
@@ -352,7 +190,8 @@ def test_pooling_pipeline_state_is_consumed(
         runner.calls += 1
 
     runner.execute_model, runner.pool = execute, pool
-    instance = SimpleNamespace(
+    instance = object.__new__(cls)
+    instance.__dict__.update(
         model_runner=runner,
         use_v2_model_runner=v2,
         _pp_send_work=[],

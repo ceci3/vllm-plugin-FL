@@ -17,6 +17,23 @@ For mixed dispatch, set `USE_FLAGGEMS=1 VLLM_FL_PREFER=vendor` and
 `VLLM_FL_PER_OP='fl_ihc_gate_mix=flagos|vendor'`. Preference orders available
 providers. Explicit disables and allow/deny lists still restrict registration.
 
+## Worker and runner selection
+
+With an automatic worker, PlatformFL first lets the platform choose its worker.
+If vLLM selects its GPU Worker, NativeWorkerFL inherits its device setup and
+runner factory. Other platforms can require their own device setup. Their FL
+worker uses `hardware/worker.py` to select the upstream GPUModelRunner when
+compatible. Iluvatar shares this execution loop and supplies its own pipeline
+transport. Ascend extends the runner for KV storage and graph capture and
+adapts attention metadata through model state. Devices requiring the legacy
+runner still need the V1 graph capture API.
+
+The runner path does not replace upstream sampling functions or rewrite
+Triton sources. Older device stacks that depended on those changes need
+compatible native kernels. AMD, T-Head, Iluvatar and Ascend currently report
+pinned memory as unavailable to avoid unsupported mapped host buffers. This
+can also affect host transfer performance.
+
 ## Tested environment
 
 The plugin does not pin vLLM. Use a build that provides the Qwen4Exp

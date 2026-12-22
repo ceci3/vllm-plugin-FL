@@ -263,9 +263,12 @@ class LegacyPlatform(_PlatformBase):
     def get_device_name(cls, device_id: int = 0) -> str:
         return cls.device_name
 
-    ### TODO(lms): change pin_memory depend device
     @classmethod
     def is_pin_memory_available(cls):
+        # vLLM uses this public capability for its mapped scheduler buffers.
+        # Request explicit copies when the device cannot map host allocations.
+        if cls.vendor_name in ("amd", "thead", "iluvatar", "ascend"):
+            return False
         return cls.device_type in ["cuda", "xpu", "npu", "musa", "gcu"]
 
     @classmethod
@@ -370,7 +373,7 @@ class LegacyPlatform(_PlatformBase):
     @classmethod
     def check_and_update_config(cls, vllm_config: "VllmConfig") -> None:
         if cls.device_type == "gcu":
-            if vllm_config.use_v2_model_runner:
+            if getattr(vllm_config, "use_v2_model_runner", False):
                 raise ValueError(
                     "Enflame requires ModelRunnerFL; the upstream V2 runner is "
                     "not supported on GCU. Set VLLM_USE_V2_MODEL_RUNNER=0."
@@ -421,7 +424,7 @@ class LegacyPlatform(_PlatformBase):
             # method during construction; backend selection happens later.
             patch_mm_encoder_attention()
 
-        if cls.device_type in {"musa", "txda"} and vllm_config.use_v2_model_runner:
+        if cls.device_type in {"musa", "txda"} and getattr(vllm_config, "use_v2_model_runner", False):
             platform_name = {
                 "musa": "MUSA",
                 "txda": "Tsingmicro TXDA",
@@ -486,7 +489,7 @@ class LegacyPlatform(_PlatformBase):
                 # constraints are checked against the dense architecture.
                 model_config.verify_with_parallel_config(parallel_config)
         parallel_config.worker_cls = (
-            "vllm_fl.dispatch.backends.vendor.iluvatar.worker.worker.IluvatarWorkerFL"
+            "vllm_fl.worker.iluvatar.IluvatarWorkerFL"
             if cls.vendor_name == "iluvatar"
             else "vllm_fl.worker.worker.WorkerFL"
         )
@@ -875,7 +878,7 @@ class LegacyPlatform(_PlatformBase):
         if cls.dist_backend == "flagcx":
             if cls.device_type == "cuda" and cls.vendor_name == "iluvatar":
                 return (
-                    "vllm_fl.dispatch.backends.vendor.iluvatar.communicator."
+                    "vllm_fl.distributed.iluvatar_communicator."
                     "IluvatarCommunicatorFL"
                 )
             if cls.vendor_name == "amd":
@@ -889,12 +892,12 @@ class LegacyPlatform(_PlatformBase):
     @classmethod
     def get_static_graph_wrapper_cls(cls) -> str:
         if cls.device_type == "musa":
-            return "vllm_fl.dispatch.backends.vendor.musa.graph.MUSAGraphWrapper"
+            return "vllm_fl.compilation.musa_graph.MUSAGraphWrapper"
         if getattr(cls, "vendor_name", None) == "amd":
             from vllm.config import get_current_vllm_config_or_none
 
             config = get_current_vllm_config_or_none()
-            if config is not None and config.use_v2_model_runner:
+            if config is not None and getattr(config, "use_v2_model_runner", True):
                 # V2's graph profiler manages the upstream wrapper registry.
                 return "vllm.compilation.cuda_graph.CUDAGraphWrapper"
         return "vllm_fl.compilation.graph.GraphWrapper"
@@ -991,22 +994,10 @@ class LegacyPlatform(_PlatformBase):
                 )
             os.environ["VLLM_USE_BREAKABLE_CUDAGRAPH"] = "0"
             importlib.import_module("vllm_fl.dispatch.backends.vendor.ascend")
-        if cls.vendor_name == "iluvatar":
-            # Patches are applied at module import time in iluvatar.py.
-            # Also call chained-or patch here explicitly from the main process,
-            # so the vllm source file is rewritten before Worker subprocesses start.
-            from vllm_fl.dispatch.backends.vendor.iluvatar.iluvatar import (
-                patch_triton_chained_or_for_iluvatar,
-            )
-
-            patch_triton_chained_or_for_iluvatar()
-            from vllm_fl.dispatch.backends.vendor.iluvatar.moe_router import (
-                patch_moe_router,
-            )
-
-            patch_moe_router()
-
         if cls.vendor_name == "amd":
+            from .amd_runner_compat import _register_weak_ref_cuda_kernel
+
+            _register_weak_ref_cuda_kernel()
             cls._disable_rocm_native_kernels()
 
     @classmethod

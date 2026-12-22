@@ -251,7 +251,7 @@ def test_enflame_rejects_only_hybrid_speculative_align_cache(
     else:
         PlatformFL.check_and_update_config(config)
         expected_worker = (
-            "vllm_fl.dispatch.backends.vendor.iluvatar.worker.worker.IluvatarWorkerFL"
+            "vllm_fl.worker.iluvatar.IluvatarWorkerFL"
             if vendor == "iluvatar"
             else "vllm_fl.worker.worker.WorkerFL"
         )

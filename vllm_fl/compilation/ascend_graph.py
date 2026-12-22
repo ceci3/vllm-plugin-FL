@@ -11,7 +11,6 @@ update its captured task parameters from this step's attention metadata.
 """
 
 from collections.abc import Callable
-from functools import wraps
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -66,28 +65,28 @@ def _validate_uniform_decode_batch(input_batch):
         raise ValueError("Ascend V2 decode graph requires one query per active request")
 
 
-def install_graph_metadata_bridge(model_state, manager_getter):
-    """Stage FULL metadata on this worker instance without changing V2 globals."""
-    if hasattr(model_state, "_ascend_graph_prepare_attn_original"):
-        return
-    original = model_state.prepare_attn
+class AscendGraphModelState:
+    """Delegate to the model's state without rewriting its methods."""
 
-    @wraps(original)
-    def prepare_attn(*args, **kwargs):
+    def __init__(self, state, runner):
+        self.state = state
+        self.runner = runner
+
+    def __getattr__(self, name):
+        return getattr(self.state, name)
+
+    def prepare_attn(self, *args, **kwargs):
         mode = kwargs.get("cudagraph_mode", args[1] if len(args) > 1 else None)
-        if mode == CUDAGraphMode.FULL:
-            input_batch = kwargs.get("input_batch", args[0] if args else None)
-            _validate_uniform_decode_batch(input_batch)
-        metadata = original(*args, **kwargs)
-        if mode == CUDAGraphMode.FULL:
-            manager = manager_getter()
-            if not isinstance(manager, AscendModelGraphManager):
-                raise RuntimeError("Ascend FULL metadata has no graph manager")
-            manager.stage_replay_metadata(metadata)
+        if mode != CUDAGraphMode.FULL:
+            return self.state.prepare_attn(*args, **kwargs)
+        batch = kwargs.get("input_batch", args[0] if args else None)
+        _validate_uniform_decode_batch(batch)
+        manager = self.runner.cudagraph_manager
+        if not isinstance(manager, AscendModelGraphManager):
+            raise RuntimeError("Ascend FULL metadata has no graph manager")
+        metadata = self.state.prepare_attn(*args, **kwargs)
+        manager.stage_replay_metadata(metadata)
         return metadata
-
-    model_state._ascend_graph_prepare_attn_original = original
-    model_state.prepare_attn = prepare_attn
 
 
 class AscendModelGraphManager(ModelCudaGraphManager):

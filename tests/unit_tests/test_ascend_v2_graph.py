@@ -172,7 +172,7 @@ class AscendV2GraphTests(unittest.TestCase):
 
         source = (
             Path(__file__).resolve().parents[2]
-            / "vllm_fl/dispatch/backends/vendor/ascend/worker/ascend_v2_graph.py"
+            / "vllm_fl/compilation/ascend_graph.py"
         )
         tree = ast.parse(source.read_text(encoding="utf-8"))
         nodes = [
@@ -222,7 +222,7 @@ class AscendV2GraphTests(unittest.TestCase):
             self.namespace,
         )
         self.manager_type = self.namespace["AscendModelGraphManager"]
-        self.bridge = self.namespace["install_graph_metadata_bridge"]
+        self.bridge = self.namespace["AscendGraphModelState"]
 
     def manager(self, descriptors=None, mode=_Mode.FULL_DECODE_ONLY):
         config = SimpleNamespace(
@@ -328,10 +328,10 @@ class AscendV2GraphTests(unittest.TestCase):
         first, second = ModelState(), ModelState()
         generic_method = ModelState.prepare_attn
         active = [self.manager()]
-        self.bridge(first, lambda: active[0])
-        wrapper = first.prepare_attn
-        self.bridge(first, lambda: None)
-        self.assertIs(first.prepare_attn, wrapper)
+        runner = SimpleNamespace(cudagraph_manager=active[0])
+        original = first
+        first = self.bridge(original, runner)
+        self.assertIs(original.prepare_attn.__func__, generic_method)
         eager = first.prepare_attn(None, _Mode.NONE)
         self.assertEqual(eager, {"mode": _Mode.NONE})
         self.assertIsNone(active[0]._pending_metadata)
@@ -346,7 +346,7 @@ class AscendV2GraphTests(unittest.TestCase):
         original_batch = vars(batch).copy()
         full = first.prepare_attn(batch, cudagraph_mode=_Mode.FULL)
         self.assertIs(active[0]._pending_metadata, full)
-        active[0] = self.manager()
+        active[0] = runner.cudagraph_manager = self.manager()
         latest = first.prepare_attn(batch, _Mode.FULL)
         self.assertIs(active[0]._pending_metadata, latest)
         self.assertEqual(vars(batch), original_batch)
@@ -357,7 +357,7 @@ class AscendV2GraphTests(unittest.TestCase):
         calls = []
         state = SimpleNamespace(prepare_attn=lambda *args, **kwargs: calls.append(args))
         manager = self.manager()
-        self.bridge(state, lambda: manager)
+        state = self.bridge(state, SimpleNamespace(cudagraph_manager=manager))
         for eligible, scheduled in ((False, [1]), (False, [4]), (True, [2, 1])):
             batch = SimpleNamespace(
                 decode_graph_eligible=eligible,
@@ -421,7 +421,7 @@ class AscendV2GraphTests(unittest.TestCase):
     def test_runner_construction_does_not_require_model_state_before_load(self):
         source = (
             Path(__file__).resolve().parents[2]
-            / "vllm_fl/dispatch/backends/vendor/ascend/worker/model_runner_v2.py"
+            / "vllm_fl/worker/ascend_runner.py"
         )
         tree = ast.parse(source.read_text(encoding="utf-8"))
         runner = next(

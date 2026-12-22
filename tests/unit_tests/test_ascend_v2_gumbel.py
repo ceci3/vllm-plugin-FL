@@ -46,11 +46,6 @@ def test_seeded_gumbel_matches_independent_cpu_with_slot_permutations():
         pytest.skip("An Ascend NPU is unavailable")
     from vllm.v1.worker.gpu.sample import gumbel
 
-    from vllm_fl.dispatch.backends.vendor.ascend.patches.ascend_v2_sampling import (
-        install_ascend_v2_sampling_shims,
-    )
-
-    assert install_ascend_v2_sampling_shims()
     device = torch.device("npu", torch.npu.current_device())
     vocab_size = 151936
     original = (

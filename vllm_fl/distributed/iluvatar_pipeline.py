@@ -6,11 +6,11 @@ GPU payloads through FlagCX. This correctness fallback synchronizes device
 transfers; it does not claim communication/computation overlap.
 """
 
-from types import MethodType
-
 import torch
 
 from vllm.distributed.parallel_state import TensorMetadata, _split_tensor_dict
+
+from .iluvatar_communicator import IluvatarCommunicatorFL
 
 
 class _Completed:
@@ -21,7 +21,16 @@ class _Completed:
         return True
 
 
-def _send(group, tensor_dict, dst=None, all_gather_group=None, all_gather_tensors=None):
+def isend_tensor_dict(
+    group, tensor_dict, dst=None, all_gather_group=None, all_gather_tensors=None
+):
+    if not isinstance(group.device_communicator, IluvatarCommunicatorFL):
+        return group.isend_tensor_dict(
+            tensor_dict,
+            dst,
+            all_gather_group=all_gather_group,
+            all_gather_tensors=all_gather_tensors,
+        )
     if group.world_size <= 1:
         return []
     if dst is None:
@@ -48,7 +57,13 @@ def _send(group, tensor_dict, dst=None, all_gather_group=None, all_gather_tensor
     return [_Completed()]
 
 
-def _receive(group, src=None, all_gather_group=None, all_gather_tensors=None):
+def irecv_tensor_dict(group, src=None, all_gather_group=None, all_gather_tensors=None):
+    if not isinstance(group.device_communicator, IluvatarCommunicatorFL):
+        return group.irecv_tensor_dict(
+            src,
+            all_gather_group=all_gather_group,
+            all_gather_tensors=all_gather_tensors,
+        )
     if group.world_size <= 1:
         return None, [], []
     if src is None:
@@ -86,18 +101,3 @@ def _receive(group, src=None, all_gather_group=None, all_gather_tensors=None):
 
             postprocess.append(gather)
     return result, [], postprocess
-
-
-def install_pipeline_transport(group):
-    """Bind only the Iluvatar PP instance; leave shared/NVIDIA classes alone."""
-    from .communicator import IluvatarCommunicatorFL
-
-    if group.world_size <= 1 or not isinstance(
-        group.device_communicator, IluvatarCommunicatorFL
-    ):
-        return
-    if getattr(group, "_iluvatar_pipeline_transport", False):
-        return
-    group.isend_tensor_dict = MethodType(_send, group)
-    group.irecv_tensor_dict = MethodType(_receive, group)
-    group._iluvatar_pipeline_transport = True

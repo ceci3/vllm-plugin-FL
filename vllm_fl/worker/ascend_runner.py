@@ -10,19 +10,9 @@ Only native KV layouts and block operations differ from the GPU implementation.
 """
 
 from contextlib import AbstractContextManager, nullcontext
-from copy import deepcopy
+from copy import copy, deepcopy
 
-import numpy as np
 import torch
-
-from ..patches.ascend_v2_device import install_ascend_v2_device_shims
-
-# Direct imports of this adapter must get the same shims as WorkerFL imports.
-install_ascend_v2_device_shims()
-
-from ..patches.ascend_v2_sampling import install_ascend_v2_sampling_shims
-
-install_ascend_v2_sampling_shims()
 
 import vllm.envs as envs
 from vllm.config import VllmConfig
@@ -33,8 +23,7 @@ from vllm.model_executor.layers.mamba.ops.ssu_dispatch import (
     initialize_mamba_ssu_backend,
 )
 from vllm.v1.core.sched.output import SchedulerOutput
-from vllm.v1.kv_cache_interface import KVCacheConfig, UniformTypeKVCacheSpecs
-from vllm.v1.worker.block_table import get_block_table_width
+from vllm.v1.kv_cache_interface import KVCacheConfig
 from vllm.v1.worker.cp_utils import check_attention_cp_compatibility
 from vllm.v1.worker.gpu import pcp_manager as pcp
 from vllm.v1.worker.gpu.attn_utils import (
@@ -56,11 +45,11 @@ from vllm.v1.worker.gpu.spec_decode.speculator import DraftModelSpeculator
 from vllm.v1.worker.gpu.ubatch_utils import maybe_build_ubatch_runner
 from vllm.v1.worker.utils import bind_kv_cache_to_layers
 
-from .ascend_v2_block_table import AscendBlockTables
-from .ascend_v2_graph import (
+from vllm_fl.compilation.ascend_graph import (
+    AscendGraphModelState,
     AscendModelGraphManager,
-    install_graph_metadata_bridge,
 )
+from vllm_fl.kv_cache.ascend.block_table import AscendBlockTables
 from vllm_fl.kv_cache.ascend.hybrid import (
     allocate_ascend_kv_cache,
     copy_block_planes,
@@ -88,7 +77,9 @@ class GPUModelRunnerFLV2(GPUModelRunner):
     """Use the V2 execution path with Ascend's native cache contract."""
 
     def __init__(self, vllm_config: VllmConfig, device: torch.device):
-        assert vllm_config.use_v2_model_runner, "Ascend V2 requires use_v2_model_runner"
+        assert getattr(vllm_config, "use_v2_model_runner", True), (
+            "Ascend V2 requires use_v2_model_runner"
+        )
         if device.type != "npu":
             raise ValueError("GPUModelRunnerFLV2 is the Ascend V2 adapter")
         if vllm_config.compilation_config.cudagraph_mode not in (
@@ -155,7 +146,8 @@ class GPUModelRunnerFLV2(GPUModelRunner):
         # GPUWorker finalizes the PD interleave before KV cache initialization.
         self.cp_interleave = self.parallel_config.cp_kv_cache_interleave_size
         # V2 creates model_state in load_model(), after runner construction.
-        install_graph_metadata_bridge(self.model_state, lambda: self.cudagraph_manager)
+        if not isinstance(self.model_state, AscendGraphModelState):
+            self.model_state = AscendGraphModelState(self.model_state, self)
         kv_cache_config = deepcopy(kv_cache_config)
         self.kv_cache_config = kv_cache_config
 
@@ -173,27 +165,35 @@ class GPUModelRunnerFLV2(GPUModelRunner):
         max_num_blocks_per_group = []
         slot_mapping_enabled = []
         dcp_sharded = []
-        for kv_cache_group in kv_cache_config.kv_cache_groups:
-            spec = kv_cache_group.kv_cache_spec
+        groups = kv_cache_config.kv_cache_groups
+        for group in groups:
+            if hasattr(group, "block_table_width"):
+                block_sizes.append(group.block_size)
+                slot_mapping_enabled.append(group.uses_slot_mapping)
+                dcp_sharded.append(group.dcp_sharded)
+                max_num_blocks_per_group.append(
+                    group.block_table_width(self.vllm_config, block_table_max_model_len)
+                )
+                continue
+            # Older wheels expose these properties on the group's KV spec.
+            from vllm.v1.worker.block_table import get_block_table_width
+
+            spec = group.kv_cache_spec
             block_sizes.append(spec.block_size)
-            layer_spec = (
-                spec.first_spec if isinstance(spec, UniformTypeKVCacheSpecs) else spec
+            slot_mapping_enabled.append(
+                getattr(spec, "first_spec", spec).uses_slot_mapping
             )
-            slot_mapping_enabled.append(layer_spec.uses_slot_mapping)
             dcp_sharded.append(spec.dcp_sharded)
-            # Let each cache type account for CP. Attention KV is DCP-sharded,
-            # while Mamba/GDN recurrent state is replicated across DCP ranks.
-            max_num_blocks = spec.max_num_blocks_per_req(
+            width = spec.max_num_blocks_per_req(
                 self.vllm_config, block_table_max_model_len
             )
-            # Preserve each cache type's alignment requirements after applying
-            # its topology-aware block-table width.
-            max_num_blocks = get_block_table_width(
-                max_num_blocks,
-                spec.block_size,
-                token_alignment=spec.block_table_token_alignment,
+            max_num_blocks_per_group.append(
+                get_block_table_width(
+                    width,
+                    spec.block_size,
+                    token_alignment=spec.block_table_token_alignment,
+                )
             )
-            max_num_blocks_per_group.append(max_num_blocks)
 
         target_attn_layer_names = None
         if isinstance(self.speculator, DraftModelSpeculator):
@@ -236,7 +236,13 @@ class GPUModelRunnerFLV2(GPUModelRunner):
             additional_attn_cg_support=additional_attn_cg_support,
         )
 
+        table_options = {}
+        if groups and hasattr(groups[0], "sliding_window_reach"):
+            table_options["sliding_window_reach"] = [
+                g.sliding_window_reach for g in groups
+            ]
         self.block_tables = AscendBlockTables(
+            **table_options,
             block_sizes=block_sizes,
             max_num_reqs=self.max_num_reqs,
             max_num_batched_tokens=self.max_num_tokens,
@@ -248,13 +254,17 @@ class GPUModelRunnerFLV2(GPUModelRunner):
             cp_rank=self.dcp_rank,
             cp_interleave=self.cp_interleave,
         )
-        self.pcp_manager = pcp.maybe_build_pcp_manager(
-            self.vllm_config,
-            self.device,
-            self.supports_mm_inputs,
-            self.block_tables,
-            cls=self.pcp_manager_cls,
-        )
+        if hasattr(self, "pcp_manager"):
+            if self.pcp_manager is not None:
+                self.pcp_manager.set_block_tables(self.block_tables)
+        else:
+            self.pcp_manager = pcp.maybe_build_pcp_manager(
+                self.vllm_config,
+                self.device,
+                self.supports_mm_inputs,
+                self.block_tables,
+                cls=self.pcp_manager_cls,
+            )
         self.ubatch_runner = maybe_build_ubatch_runner(
             self.vllm_config,
             self.device,
@@ -355,31 +365,15 @@ class GPUModelRunnerFLV2(GPUModelRunner):
         self.kv_block_zeroer = _AscendBlockZeroer(self._ascend_block_planes)
 
     def update_requests(self, scheduler_output: SchedulerOutput) -> None:
-        # Keep the V2 request-state update; its generic copy path assumes the
-        # cache bound to each layer is addressed by scheduler block IDs.
-        reqs = scheduler_output.scheduled_cached_reqs
-        for req_id, num_computed_tokens, new_block_ids in zip(
-            reqs.req_ids, reqs.num_computed_tokens, reqs.new_block_ids
-        ):
-            req_index = self.req_states.req_id_to_index[req_id]
-            self.req_states.num_computed_tokens_np[req_index] = num_computed_tokens
-            if new_block_ids is not None:
-                self.block_tables.append_block_ids(
-                    req_index, new_block_ids, overwrite=False
-                )
-        np.minimum(
-            self.req_states.num_computed_tokens_np,
-            self.req_states.prefill_len.np,
-            out=self.req_states.num_computed_prefill_tokens,
-        )
-        if scheduler_output.new_block_ids_to_zero:
-            zero_block_planes(
-                self._ascend_block_planes, scheduler_output.new_block_ids_to_zero
-            )
-        if scheduler_output.kv_cache_block_copies:
-            copy_block_planes(
-                self._ascend_block_planes, scheduler_output.kv_cache_block_copies
-            )
+        # vLLM owns request order, prefill counters, block tables and zeroing.
+        # Only physical copies differ. Never modify the scheduler's batch.
+        copies = scheduler_output.kv_cache_block_copies
+        if not copies:
+            return super().update_requests(scheduler_output)
+        batch = copy(scheduler_output)
+        batch.kv_cache_block_copies = []
+        super().update_requests(batch)
+        copy_block_planes(self._ascend_block_planes, copies)
 
     def shutdown(self) -> None:
         if isinstance(self.cudagraph_manager, AscendModelGraphManager):

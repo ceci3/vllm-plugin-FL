@@ -90,7 +90,7 @@ from vllm.v1.outputs import (
     DraftTokenIds,
     ModelRunnerOutput,
 )
-from vllm.v1.utils import compute_iteration_details, report_usage_stats
+from vllm.v1.utils import report_usage_stats
 from vllm.v1.worker.gpu.warmup import warmup_kernels
 from vllm.v1.worker.sentinel.gpu_worker_sentinel import WorkerSentinel
 from vllm.v1.worker.startup_plan import (
@@ -134,46 +134,6 @@ def _normalize_process_group_backend(backend: str) -> str:
 if TYPE_CHECKING:
     from vllm.device_allocator.sleep_mode_backend import SleepModeBackend
     from vllm.model_executor.model_loader.tensorizer import TensorizerConfig
-    from vllm.v1.worker.gpu_model_runner import GPUModelRunner
-
-
-def _is_hybrid_kv_model(vllm_config: VllmConfig) -> bool:
-    """Whether the model mixes linear-attention layers with full attention.
-
-    Kunlunxin stores the attention KV cache of such models (Qwen3-Next /
-    Qwen3.5 / Qwen3.6) in the fused ``[2, blocks, ...]`` layout that only the
-    fused paged write path fills correctly.
-    """
-    cache_config = getattr(vllm_config, "cache_config", None)
-    if getattr(cache_config, "mamba_cache_mode", "none") in ("align", "all"):
-        return True
-    model_config = getattr(vllm_config, "model_config", None)
-    try:
-        if getattr(model_config, "is_hybrid", False):
-            return True
-    except Exception:
-        # Some model configs cannot resolve is_hybrid before initialization.
-        # Fall back to inspecting the Hugging Face layer types below.
-        pass
-    hf_config = getattr(model_config, "hf_text_config", None)
-    layer_types = getattr(hf_config, "layer_types", None) or ()
-    return any(layer_type != "full_attention" for layer_type in layer_types)
-
-
-def _apply_worker_vendor_patches() -> None:
-    """Apply patches that must execute inside every worker process."""
-    if getattr(current_platform, "vendor_name", "") != "iluvatar":
-        return
-    try:
-        from vllm_fl.dispatch.backends.vendor.iluvatar.iluvatar import (
-            patch_sampler_compile_for_iluvatar,
-            patch_torch_inductor_for_iluvatar,
-        )
-
-        patch_torch_inductor_for_iluvatar()
-        patch_sampler_compile_for_iluvatar()
-    except Exception as exc:
-        logger.warning("Iluvatar worker patch failed: %s", exc)
 
 
 class AsyncIntermediateTensors(IntermediateTensors):
@@ -247,27 +207,16 @@ class WorkerFL(WorkerBase):
         # rules it out). Vendors that only ship the V1 ModelRunnerFL reject V2
         # in PlatformFL.check_and_update_config, so the value seen here is
         # already the runner this process is going to build.
-        self.use_v2_model_runner = vllm_config.use_v2_model_runner
+        from vllm_fl.hardware.worker import configure_worker, use_upstream_runner
 
-        # Hybrid models (mamba/linear attention + full attention) keep the
-        # attention KV cache in the fused [2, blocks, ...] layout on Kunlunxin.
-        # Writing it through the split reshape_and_cache path drops each token
-        # into the *previous* block, so the first decode step reads a block that
-        # was never written: the logits come out entirely NaN and sampling
-        # degenerates to token id 0 ("!" in the Qwen tokenizer) right after one
-        # correct token.  The fused paged write path already exists behind
-        # USE_RESHAPE_AND_CACHE_FLASH; default it on for such models.
-        if getattr(
-            current_platform, "vendor_name", ""
-        ) == "kunlunxin" and _is_hybrid_kv_model(vllm_config):
-            os.environ.setdefault("USE_RESHAPE_AND_CACHE_FLASH", "1")
+        self.use_v2_model_runner = use_upstream_runner(vllm_config, current_platform)
+
+        configure_worker(vllm_config, current_platform)
 
         # Legacy devices register their own layers before shared FL defaults.
         if not current_platform.is_cuda():
-            from vllm_fl.attention.utils import patch_mm_encoder_attention
             from vllm_fl.ops.custom_ops import register_oot_ops
 
-            patch_mm_encoder_attention()
             register_oot_ops()
         _initialize_fl_runtime(self.rank)
 
@@ -441,7 +390,6 @@ class WorkerFL(WorkerBase):
 
     @instrument(span_name="Init device")
     def init_device(self):
-        _apply_worker_vendor_patches()
         if self.device_config.device_type == current_platform.device_type:
             # This env var set by Ray causes exceptions with graph building.
             os.environ.pop("NCCL_ASYNC_ERROR_HANDLING", None)
@@ -558,49 +506,10 @@ class WorkerFL(WorkerBase):
             _num_workspace_lanes(self.vllm_config, self.use_v2_model_runner),
         )
 
-        # Construct the model runner
-        if self.use_v2_model_runner:
-            if current_platform.device_type == "npu":
-                from vllm_fl.dispatch.backends.vendor.ascend.patches import (
-                    ascend_v2_device,
-                )
+        from vllm_fl.hardware.worker import runner_class
 
-                ascend_v2_device.install_ascend_v2_device_shims()
-                from vllm_fl.dispatch.backends.vendor.ascend.worker.model_runner_v2 import (
-                    GPUModelRunnerFLV2 as GPUModelRunnerV2,
-                )
-            else:
-                if getattr(current_platform, "vendor_name", "") == "amd":
-                    from vllm_fl.dispatch.backends.vendor.amd.v2_runner_compat import (
-                        install_v2_runner_compat,
-                    )
-
-                    install_v2_runner_compat()
-                elif getattr(current_platform, "vendor_name", "") == "thead":
-                    # Platform-side adaptations for the upstream V2 runner; see
-                    # vllm_fl/dispatch/backends/vendor/thead/patches/.
-                    from vllm_fl.dispatch.backends.vendor.thead.patches import (
-                        v2_runner_compat,
-                    )
-
-                    v2_runner_compat.install_v2_runner_compat()
-                from vllm.v1.worker.gpu.model_runner import (
-                    GPUModelRunner as GPUModelRunnerV2,
-                )
-
-            if getattr(current_platform, "vendor_name", None) == "iluvatar":
-                from vllm_fl.dispatch.backends.vendor.iluvatar.worker.model_runner_v2 import (
-                    IluvatarGPUModelRunnerV2 as GPUModelRunnerV2,
-                )
-
-            # HACK(woosuk): This is a temporary fix to avoid type errors.
-            self.model_runner: GPUModelRunner = GPUModelRunnerV2(  # type: ignore
-                self.vllm_config, self.device
-            )
-        else:
-            from vllm_fl.worker.model_runner import ModelRunnerFL
-
-            self.model_runner = ModelRunnerFL(self.vllm_config, self.device)
+        runner = runner_class(current_platform, self.use_v2_model_runner)
+        self.model_runner = runner(self.vllm_config, self.device)
 
         if self.rank == 0:
             # If usage stat is enabled, collect relevant info.
@@ -1222,117 +1131,9 @@ class WorkerFL(WorkerBase):
         return self.model_runner.get_encoder_timing_stats()
 
     def annotate_profile(self, scheduler_output):
-        # add trace annotation so that we can easily distinguish
-        # context/generation request numbers in each iteration.
-        # A context request is a request that has not yet generated any tokens
-        if not self.profiler:
-            return nullcontext()
+        from vllm.v1.worker.gpu_worker import Worker
 
-        self.profiler.step()
-        if not self.profiler.is_running:
-            return nullcontext()
-
-        iteration_details = compute_iteration_details(scheduler_output)
-
-        if self.vllm_config.profiler_config.detailed_trace_annotation:
-            # Compute roofline-model metrics per request, split by phase
-            # (context vs generation). These help estimate compute and
-            # memory intensity from the trace.
-            #
-            # Per-request quantities:
-            #   query_len = number of scheduled (new) tokens for this request
-            #   seq_len   = total sequence length (computed + scheduled tokens)
-            #
-            # Aggregated across requests in each phase
-            # (ctx_=context, gen_=generation):
-            #   seq_len_sum = sum of seq_len   (total KV length)
-            #   qq_compute  = sum of query_len*query_len
-            #                 (proxy for QK^T compute cost)
-            #   qk_compute  = sum of query_len*seq_len
-            #                 (proxy for QK^T compute cost for decode and
-            #                  chunked prefill)
-            #   total_scheduled_tokens = scheduled tokens across all requests
-            ctx_seq_len_sum = 0
-            ctx_qq_compute = 0
-            ctx_qk_compute = 0
-            gen_seq_len_sum = 0
-            gen_qq_compute = 0
-            gen_qk_compute = 0
-            total_scheduled_tokens = 0
-
-            # Build a map of req_id -> num_computed_tokens for all requests
-            new_req_ids = {
-                new_req.req_id for new_req in scheduler_output.scheduled_new_reqs
-            }
-            num_computed_tokens_ids = {
-                new_req.req_id: new_req.num_computed_tokens
-                for new_req in scheduler_output.scheduled_new_reqs
-            }
-            for req_id, num_computed_tokens in zip(
-                scheduler_output.scheduled_cached_reqs.req_ids,
-                scheduler_output.scheduled_cached_reqs.num_computed_tokens,
-            ):
-                num_computed_tokens_ids[req_id] = num_computed_tokens
-
-            # Accumulate per-phase metrics
-            for req_id, num_tokens in scheduler_output.num_scheduled_tokens.items():
-                query_len = num_tokens
-                total_scheduled_tokens += query_len
-                seq_len = num_computed_tokens_ids.get(req_id, 0) + query_len
-                if (
-                    scheduler_output.scheduled_cached_reqs.is_context_phase(req_id)
-                    or req_id in new_req_ids
-                ):
-                    ctx_seq_len_sum += seq_len
-                    ctx_qq_compute += query_len * query_len
-                    ctx_qk_compute += query_len * seq_len
-                else:
-                    gen_seq_len_sum += seq_len
-                    gen_qq_compute += query_len * query_len
-                    gen_qk_compute += query_len * seq_len
-            annotation = "".join(
-                [
-                    "execute_",
-                    str(total_scheduled_tokens),
-                    "_context_",
-                    str(iteration_details.num_ctx_requests),
-                    "(sq",
-                    str(iteration_details.num_ctx_tokens),
-                    "sk",
-                    str(ctx_seq_len_sum),
-                    "sqsq",
-                    str(ctx_qq_compute),
-                    "sqsk",
-                    str(ctx_qk_compute),
-                    ")_generation_",
-                    str(iteration_details.num_generation_requests),
-                    "(sq",
-                    str(iteration_details.num_generation_tokens),
-                    "sk",
-                    str(gen_seq_len_sum),
-                    "sqsq",
-                    str(gen_qq_compute),
-                    "sqsk",
-                    str(gen_qk_compute),
-                    ")",
-                ]
-            )
-        else:
-            annotation = "".join(
-                [
-                    "execute_context_",
-                    str(iteration_details.num_ctx_requests),
-                    "(",
-                    str(iteration_details.num_ctx_tokens),
-                    ")",
-                    "_generation_",
-                    str(iteration_details.num_generation_requests),
-                    "(",
-                    str(iteration_details.num_generation_tokens),
-                    ")",
-                ]
-            )
-        return self.profiler.annotate_context_manager(annotation)
+        return Worker.annotate_profile(self, scheduler_output)
 
     @managed_inference_mode()
     @with_gpu_sync_check
@@ -1340,6 +1141,14 @@ class WorkerFL(WorkerBase):
         self, grammar_output: "GrammarOutput | None"
     ) -> ModelRunnerOutput | AsyncModelRunnerOutput:
         return self.model_runner.sample_tokens(grammar_output)
+
+    def _receive_intermediate(self, group, tp_group):
+        return group.irecv_tensor_dict(all_gather_group=tp_group, all_gather_tensors={})
+
+    def _send_intermediate(self, group, tensors, tp_group):
+        return group.isend_tensor_dict(
+            tensors, all_gather_group=tp_group, all_gather_tensors={}
+        )
 
     @managed_inference_mode()
     @with_gpu_sync_check
@@ -1354,14 +1163,10 @@ class WorkerFL(WorkerBase):
 
         intermediate_tensors = None
         forward_pass = scheduler_output.total_num_scheduled_tokens > 0
-        all_gather_tensors = {}
 
         if forward_pass and not get_pp_group().is_first_rank:
-            tensor_dict, comm_handles, comm_postprocess = (
-                get_pp_group().irecv_tensor_dict(
-                    all_gather_group=get_tp_group(),
-                    all_gather_tensors=all_gather_tensors,
-                )
+            tensor_dict, comm_handles, comm_postprocess = self._receive_intermediate(
+                get_pp_group(), get_tp_group()
             )
             assert tensor_dict is not None
             intermediate_tensors = AsyncIntermediateTensors(
@@ -1393,10 +1198,8 @@ class WorkerFL(WorkerBase):
         )
 
         # launch non-blocking send of intermediate tensors
-        self._pp_send_work = get_pp_group().isend_tensor_dict(
-            output.tensors,
-            all_gather_group=get_tp_group(),
-            all_gather_tensors=all_gather_tensors,
+        self._pp_send_work = self._send_intermediate(
+            get_pp_group(), output.tensors, get_tp_group()
         )
 
         if self.use_v2_model_runner and self.model_runner.is_pooling_model:

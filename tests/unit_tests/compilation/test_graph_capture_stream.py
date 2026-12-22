@@ -199,7 +199,7 @@ def contract():
         if isinstance(node, ast.ClassDef) and node.name in names
     ]
     assert {node.name for node in classes} == names
-    musa_source = source.parents[2] / "vllm_fl/dispatch/backends/vendor/musa/graph.py"
+    musa_source = source.parents[2] / "vllm_fl/compilation/musa_graph.py"
     musa_module = ast.parse(
         musa_source.read_text(encoding="utf-8"), filename=str(musa_source)
     )
@@ -682,7 +682,7 @@ def test_graph_factory_uses_only_native_classes(contract, device):
     )
     if device == "musa":
         backend_source = (
-            source.parents[2] / "vllm_fl/dispatch/backends/vendor/musa/graph.py"
+            source.parents[2] / "vllm_fl/compilation/musa_graph.py"
         )
         backend_module = ast.parse(
             backend_source.read_text(encoding="utf-8"), filename=str(backend_source)
@@ -1389,7 +1389,7 @@ def test_public_factory_selects_backend_and_preserves_shared_registry(contract, 
     wrapper_name = selector.get_static_graph_wrapper_cls()
     wrapper_types = {
         "vllm_fl.compilation.graph.GraphWrapper": namespace["GraphWrapper"],
-        "vllm_fl.dispatch.backends.vendor.musa.graph.MUSAGraphWrapper": namespace[
+        "vllm_fl.compilation.musa_graph.MUSAGraphWrapper": namespace[
             "MUSAGraphWrapper"
         ],
     }
