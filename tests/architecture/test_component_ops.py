@@ -52,9 +52,11 @@ class TestComponentOps(unittest.TestCase):
                 *shape, generator=generator, device="cuda", dtype=torch.bfloat16
             )
 
+        # Match the strided views produced by PLE's fused KV projection.
+        key, value = rand(8, 2560).split([2048, 512], dim=-1)
         args = (
-            rand(8, 2048),
-            rand(8, 512),
+            key,
+            value,
             rand(8, 2048),
             rand(2048),
             rand(2048),

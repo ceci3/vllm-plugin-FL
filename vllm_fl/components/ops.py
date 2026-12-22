@@ -97,10 +97,8 @@ def _ple_gate(
     norm_conv: torch.Tensor,
     eps: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    from vllm_fl.hardware import requires_aligned_state
-
-    if requires_aligned_state():
-        key, value, hidden = key.contiguous(), value.contiguous(), hidden.contiguous()
+    # Projection splits are strided views. Use the same gate layout on every device.
+    key, value, hidden = key.contiguous(), value.contiguous(), hidden.contiguous()
     return _call(
         "fl_ple_gate", key, value, hidden, norm_key, norm_query, norm_conv, eps
     )

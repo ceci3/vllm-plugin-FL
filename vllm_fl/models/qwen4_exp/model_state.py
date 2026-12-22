@@ -57,7 +57,12 @@ class Qwen4ExpModelStateFL(Qwen4ExpModelState):
     def prepare_inputs(
         self, input_batch: InputBatch, req_states: RequestState
     ) -> dict[str, Any]:
-        if not (self.uses_ngram_embedding and HAS_TRITON and self.ngram_context.is_cuda):
+        if (
+            not self.uses_ngram_embedding
+            or not HAS_TRITON
+            or not self.ngram_context.is_cuda
+            or self.host_staged_modules
+        ):
             return super().prepare_inputs(input_batch, req_states)
 
         model_inputs = MambaHybridModelState.prepare_inputs(self, input_batch, req_states)

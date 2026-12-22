@@ -15,8 +15,8 @@ def platform_vendor(platform) -> str:
     return getattr(platform, "vendor_name", None) or "unknown"
 
 
-def requires_aligned_state() -> bool:
-    """T-Head requires aligned state views and a distinct index cache layout."""
+def requires_thead_qsa_layout() -> bool:
+    """QSA uses a distinct index cache layout on T-Head."""
     from vllm.platforms import current_platform
 
     return getattr(current_platform, "vendor_name", None) == "thead"

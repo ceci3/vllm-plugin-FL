@@ -57,7 +57,6 @@ from .quantization import configure_bf16_weights
 from .resources import allocate_qsa_buffer, validate_qsa_buffer
 from .spec import layer_spec
 from vllm_fl.components.ihc import GatedResidual, HyperConnectionConfig
-from vllm_fl.hardware import requires_aligned_state
 from vllm_fl.resources import SharedBuffer
 
 
@@ -253,13 +252,11 @@ class Qwen4ExpModel(upstream.Qwen4ExpModel):
 
 
 class Qwen4ExpForCausalLM(upstream.Qwen4ExpForCausalLM):
-    @classmethod
-    def get_model_state_cls(cls):
-        if requires_aligned_state():
-            from .model_state import Qwen4ExpModelStateFL
+    @staticmethod
+    def get_model_state_cls():
+        from .model_state import Qwen4ExpModelStateFL
 
-            return Qwen4ExpModelStateFL
-        return super().get_model_state_cls()
+        return Qwen4ExpModelStateFL
 
     @staticmethod
     def get_legacy_model_state_cls():
@@ -337,13 +334,11 @@ class Qwen4ExpProcessingInfo(upstream.Qwen4ExpProcessingInfo):
     dummy_inputs=Qwen3VLDummyInputsBuilder,
 )
 class Qwen4ExpForConditionalGeneration(upstream.Qwen4ExpForConditionalGeneration):
-    @classmethod
-    def get_model_state_cls(cls):
-        if requires_aligned_state():
-            from .model_state import Qwen4ExpModelStateFL
+    @staticmethod
+    def get_model_state_cls():
+        from .model_state import Qwen4ExpModelStateFL
 
-            return Qwen4ExpModelStateFL
-        return super().get_model_state_cls()
+        return Qwen4ExpModelStateFL
 
     @staticmethod
     def get_legacy_model_state_cls():

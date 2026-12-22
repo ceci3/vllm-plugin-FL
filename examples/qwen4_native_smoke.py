@@ -50,6 +50,7 @@ def main():
         "--unfused", action="store_true", help="Exercise standalone kernels"
     )
     parser.add_argument("--native", action="store_true", help="Prefer native CUDA ops")
+    parser.add_argument("--ple", action="store_true", help="Check PLE state index reuse")
     args = parser.parse_args()
     unfused = args.unfused
     if args.native:
@@ -69,6 +70,10 @@ def main():
         raise RuntimeError("Set FLAGCX_PATH for the distributed FlagOS check")
     config = Qwen4ExpTextConfig(
         vocab_size=1024,
+        ple_layer_ids=[1] if args.ple else [],
+        eos_token_id=0,
+        ngram_vocab_size_base=1024,
+        heads_per_ngram=2,
         hidden_size=512,
         num_hidden_layers=3,
         layer_types=["linear_attention", "indexed_attention", "indexed_attention"],
@@ -119,6 +124,7 @@ def main():
         config.save_pretrained(path)
         llm = LLM(
             model=path,
+            **({"enable_prefix_caching": True} if args.ple else {}),
             tensor_parallel_size=tp,
             distributed_executor_backend="external_launcher" if tp > 1 else "uni",
             load_format="dummy",
@@ -156,6 +162,28 @@ def main():
             assert flag_gems.all_registered_ops()
         provider = "vendor.cuda" if args.native else "flagos.ihc"
         assert manager.get_selected_impl_id("fl_ihc_gate_mix") == provider
+        if args.ple:
+            from vllm_fl.components.ple import _AlignedPleMetadataBuilder
+
+            outputs = llm.generate(prompts, params, use_tqdm=False)
+            assert len(outputs) == 2
+            assert all(len(result.outputs[0].token_ids) == 3 for result in outputs)
+            gate = manager._called_ops["fl_ple_gate"]
+            assert gate == ("vendor.cuda" if args.native else "flagos.ple"), gate
+            runner = llm.llm_engine.model_executor.driver_worker.worker.model_runner
+            ctx = runner.model_state._mamba_ctx
+            checked = 0
+            for index, group_id in enumerate(ctx.mamba_group_ids):
+                for group in runner.attn_groups[group_id]:
+                    builder = group.get_metadata_builder(0)
+                    if isinstance(builder, _AlignedPleMetadataBuilder):
+                        ids = builder.mamba_aligned_state_indices
+                        assert ids is not None
+                        assert ids.data_ptr() == ctx.aligned_state_indices[index].data_ptr()
+                        checked += 1
+            assert checked
+            print("PLE shared state indices, prefill and decode OK", gate)
+            return
         with ExitStack() as stack:
             kernels = {
                 name: stack.enter_context(

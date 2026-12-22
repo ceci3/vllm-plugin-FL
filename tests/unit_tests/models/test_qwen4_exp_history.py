@@ -174,3 +174,39 @@ def test_prefix_hits_resume_and_same_id_replacement(device):
     h.history.forget(["a"])
     out = h.step(["a"], [0], [[99]])
     assert out.count_nonzero() == 0
+
+
+def test_ple_inputs_match_upstream_after_reorder_and_padding(device):
+    from vllm.models.qwen4_exp.nvidia.model_state import Qwen4ExpModelState
+
+    from vllm_fl.models.qwen4_exp.model_state import Qwen4ExpModelStateFL
+
+    state = object.__new__(Qwen4ExpModelStateFL)
+    state.rope_state = None
+    state.uses_ngram_embedding = True
+    state.host_staged_modules = []
+    state.ngram_context_len = 2
+    state.ngram_eos_token_id = 99
+    state.ngram_context_offsets = torch.arange(-2, 0, device=device)
+    state.ngram_context = torch.empty((4, 2), device=device, dtype=torch.int32)
+    state.ple_query_start_loc = torch.empty(5, device=device, dtype=torch.int32)
+
+    def ids(values):
+        return torch.tensor(values, dtype=torch.int32, device=device)
+
+    batch = SimpleNamespace(
+        num_reqs=2,
+        num_reqs_after_padding=3,
+        idx_mapping=ids([2, 0]),
+        query_start_loc=ids([0, 1, 4, 4]),
+    )
+    requests = SimpleNamespace(
+        num_computed_tokens=SimpleNamespace(gpu=ids([1, 0, 3])),
+        all_token_ids=SimpleNamespace(gpu=ids([[5, 6, 7], [1, 2, 3], [8, 9, 10]])),
+    )
+    reference = Qwen4ExpModelState.prepare_inputs(state, batch, requests)
+    expected = {name: tensor.clone() for name, tensor in reference.items()}
+    state.ple_query_start_loc.fill_(-1)
+    state.ngram_context.fill_(-1)
+    actual = state.prepare_inputs(batch, requests)
+    torch.testing.assert_close(actual, expected)

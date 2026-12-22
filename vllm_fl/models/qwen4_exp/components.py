@@ -19,9 +19,9 @@ def _gqa():
 
 
 def _qsa():
-    from vllm_fl.hardware import requires_aligned_state
+    from vllm_fl.hardware import requires_thead_qsa_layout
 
-    if requires_aligned_state():
+    if requires_thead_qsa_layout():
         from .thead_qsa import Qwen4ExpQSAAttention
 
         return Qwen4ExpQSAAttention

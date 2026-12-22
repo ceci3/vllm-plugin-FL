@@ -188,6 +188,15 @@ python examples/qwen4_native_smoke.py --native
 python examples/qwen4_native_smoke.py --native --unfused
 ```
 
+To check PLE on one H100, run the synthetic model with prefix caching.
+Both runs verify that PLE reads the same storage as the corresponding
+Mamba group's state indices and check the selected gate provider.
+
+```bash
+python examples/qwen4_native_smoke.py --ple
+python examples/qwen4_native_smoke.py --ple --native
+```
+
 To verify the same five shared calls on the upstream Qwen3-Next model,
 run both policies with the FL plugin enabled on one H100. The example
 uses synthetic weights and checks the providers recorded during inference.
@@ -196,3 +205,28 @@ uses synthetic weights and checks the providers recorded during inference.
 VLLM_FL_PREFER=flagos python examples/shared_components_smoke.py
 VLLM_FL_PREFER=vendor python examples/shared_components_smoke.py
 ```
+
+## Where shared optimizations belong
+
+PLE opts into the upstream Mamba state-index gather through its metadata
+builder. The upstream gather accepts CUDA and XPU tensors. With prefix
+caching enabled, the model state binds a view for each group before building
+attention metadata. Without that view the inherited builder uses the block
+table. Upstream owns speculative decoding and graph capture. FL keeps no
+second builder or private cache configuration.
+
+Qwen4Exp's model state owns request history and query offsets. Its fused
+input preparation runs on CUDA-compatible tensors with Triton and skips
+host-staged embeddings so upstream can prefetch the rows. The QSA index
+cache layout is a separate decision.
+
+For future changes, first check whether the active vLLM runner already
+provides the optimization. The following examples describe placement,
+without enabling additional policies in this change.
+
+| Related PRs | Reusable work | Where to keep the differences |
+| --- | --- | --- |
+| [#442](https://github.com/flagos-ai/vllm-plugin-FL/pull/442), [#544](https://github.com/flagos-ai/vllm-plugin-FL/pull/544) | Share per-batch slot mapping and computed-token counts in model state. Bound padding by each group's logical width. | Compilation owns graph capture and invalidates graphs before replacing referenced buffers. |
+| [#414](https://github.com/flagos-ai/vllm-plugin-FL/pull/414) | Batch grammar masks for eligible speculative requests in the scheduler. | Keep grammar and draft eligibility with the scheduler and device tuning with the backend. |
+| [#638](https://github.com/flagos-ai/vllm-plugin-FL/pull/638) | Select a dense KV path for eligible single-request prefills in the attention backend. | Check cache format, parallelism and context length. Benchmark the copy cost on each backend. |
+| [#412](https://github.com/flagos-ai/vllm-plugin-FL/pull/412), [#395](https://github.com/flagos-ai/vllm-plugin-FL/pull/395) | Keep the GDN and convolution calls shared. | Keep launch parameters specific to kernel, device and shape in the backend. |
