@@ -153,6 +153,40 @@ class TestComponentOps(unittest.TestCase):
         self.assertTrue((out[1:] == 1).all())
         self.assertTrue((state == 1).all())
 
+    def test_packed_decode_fp32_beta_and_padded_state(self):
+        from vllm_fl.components.ops import packed_decode
+        from vllm_fl.dispatch.backends.gdn_packed import packed_decode as corrected
+
+        def rand(*shape):
+            return torch.randn(*shape, device="cuda", dtype=torch.bfloat16)
+
+        b, heads, width = 2, 2, 128
+        args = dict(
+            mixed_qkv=rand(b, 3 * heads * width),
+            a=rand(b, heads), b=rand(b, heads),
+            A_log=torch.zeros(heads, device="cuda"),
+            dt_bias=torch.zeros(heads, device="cuda"),
+            scale=width ** -0.5,
+            ssm_state_indices=torch.tensor([1, 3], device="cuda", dtype=torch.int32),
+            use_qk_l2norm_in_kernel=True,
+        )
+        initial = torch.randn(4, heads * width**2 + 16, device="cuda") * 0.1
+
+        def run(fn):
+            storage = initial.clone()
+            state = storage[:, :-16].view(4, heads, width, width)
+            out = rand(b, 1, heads, width)
+            for _ in range(3):
+                fn(**args, initial_state=state, out=out)
+            torch.testing.assert_close(storage[[0, 2]], initial[[0, 2]], rtol=0, atol=0)
+            torch.testing.assert_close(storage[:, -16:], initial[:, -16:], rtol=0, atol=0)
+            return out, state
+
+        actual, state = run(corrected)
+        expected, upstream_state = run(packed_decode)
+        torch.testing.assert_close(actual, expected, atol=0.002, rtol=0.01)
+        torch.testing.assert_close(state, upstream_state, atol=1e-5, rtol=1e-5)
+
     def test_gdn_state(self):
         from vllm_fl.components.ops import causal_conv1d_fn, causal_conv1d_update
         from vllm_fl.dispatch import with_preference
@@ -192,6 +226,19 @@ class TestComponentOps(unittest.TestCase):
         for i, (actual, expected) in enumerate(zip(run("flagos"), run("reference"))):
             tol = 0 if i % 2 else eps
             torch.testing.assert_close(actual, expected, atol=tol, rtol=tol)
+
+    def test_sigmoid_router(self):
+        from vllm.model_executor.layers.fused_moe.router.fused_topk_router import (
+            fused_topk,
+        )
+
+        from vllm_fl.components import ops
+
+        hidden = torch.randn(8, 128, device="cuda", dtype=torch.bfloat16)
+        logits = torch.randn(8, 16, device="cuda")
+        args = hidden, logits, 2, True, torch.int32
+        expected = fused_topk(*args, scoring_func="sigmoid")
+        torch.testing.assert_close(ops.topk_sigmoid(*args), expected[:2])
 
     def test_moe(self):
         from vllm_fl.components import ops

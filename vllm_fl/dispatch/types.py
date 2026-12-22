@@ -65,7 +65,7 @@ class OpImpl:
     priority: int = 0
     supported_dtypes: set[str] | None = None
     min_arch: str | None = None
-    # Runtime eligibility for call_once. Never cache the result across batches.
+    # Runtime eligibility for all dispatch entry points. Never cache the result across batches.
     supports: Callable[..., bool] | None = None
     available: Callable[[], bool] | None = None
 

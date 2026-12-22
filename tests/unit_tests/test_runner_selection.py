@@ -81,58 +81,6 @@ def _make_ascend_vllm_config(
     )
 
 
-@pytest.mark.parametrize(
-    "vendor", ["ascend", "mthreads", "enflame", "gcu", "tsingmicro"]
-)
-@pytest.mark.parametrize("requested, expected", [(None, "0"), ("0", "0"), ("1", "1")])
-def test_accelerator_defaults_to_fl_runner(monkeypatch, vendor, requested, expected):
-    import os
-    from types import SimpleNamespace
-
-    import vllm_fl
-    import vllm_fl.utils
-
-    if requested is None:
-        monkeypatch.delenv("VLLM_USE_V2_MODEL_RUNNER", raising=False)
-    else:
-        monkeypatch.setenv("VLLM_USE_V2_MODEL_RUNNER", requested)
-    monkeypatch.setattr(vllm_fl, "_arm_cpu_platform", lambda: None)
-    monkeypatch.setattr(vllm_fl, "_init_vendor_device", lambda: None)
-    monkeypatch.setattr(vllm_fl, "_patch_custom_ops", lambda vendor: None)
-    monkeypatch.setattr(vllm_fl, "_patch_flash_attn_import", lambda: None)
-    monkeypatch.setattr(vllm_fl, "_get_op_config", lambda: None)
-    monkeypatch.setattr(
-        vllm_fl.utils, "DeviceInfo", lambda: SimpleNamespace(vendor_name=vendor)
-    )
-
-    assert vllm_fl.register() == "vllm_fl.platform.PlatformFL"
-    if vendor == "ascend":
-        expected = requested
-    assert os.environ.get("VLLM_USE_V2_MODEL_RUNNER") == expected
-
-
-@pytest.mark.parametrize(
-    "device_type,vendor,error_pattern",
-    [
-        ("musa", "mthreads", "MUSA.*VLLM_USE_V2_MODEL_RUNNER=0"),
-        ("gcu", "enflame", "VLLM_USE_V2_MODEL_RUNNER=0"),
-        ("gcu", "gcu", "VLLM_USE_V2_MODEL_RUNNER=0"),
-        ("txda", "tsingmicro", "Tsingmicro TXDA.*VLLM_USE_V2_MODEL_RUNNER=0"),
-    ],
-)
-def test_accelerator_rejects_explicit_upstream_v2_runner(
-    monkeypatch, device_type, vendor, error_pattern
-):
-    from types import SimpleNamespace
-
-    from vllm_fl.hardware.legacy_platform import LegacyPlatform as PlatformFL
-
-    monkeypatch.setattr(PlatformFL, "device_type", device_type)
-    monkeypatch.setattr(PlatformFL, "vendor_name", vendor)
-    with pytest.raises(ValueError, match=error_pattern):
-        PlatformFL.check_and_update_config(SimpleNamespace(use_v2_model_runner=True))
-
-
 @pytest.mark.parametrize("tp", [1, 4])
 def test_musa_accepts_fl_runner_for_single_and_multiple_devices(monkeypatch, tp):
     from vllm.config import CUDAGraphMode
@@ -153,63 +101,7 @@ def test_musa_accepts_fl_runner_for_single_and_multiple_devices(monkeypatch, tp)
     PlatformFL.check_and_update_config(config)
 
     assert config.use_v2_model_runner is False
-    assert config.parallel_config.worker_cls == "vllm_fl.worker.worker.WorkerFL"
-
-
-@pytest.mark.parametrize("vendor", ["enflame", "gcu"])
-@pytest.mark.parametrize(
-    "feature", ["DSpark", "mixed-KV DFlash", "DFlash2", "LiLiCorr", "diffusion"]
-)
-def test_enflame_rejects_v2_only_features_with_v1_override(
-    monkeypatch, vendor, feature
-):
-    from types import SimpleNamespace
-
-    from vllm_fl.hardware.legacy_platform import LegacyPlatform as PlatformFL
-
-    # Exercise the legacy runner contract even on wheels without its V2 toggle.
-    class FeatureConfig(SimpleNamespace):
-        use_v2_model_runner = False
-
-        def _dflash_needs_multi_kv_group(self):
-            draft = self.speculative_config.draft_model_config
-            return len(set(draft.hf_config.layer_types)) > 1
-
-        def _is_dflash_candidate_draft(self):
-            draft = self.speculative_config.draft_model_config
-            return bool(draft.architectures)
-
-    monkeypatch.setenv("VLLM_USE_V2_MODEL_RUNNER", "0")
-    monkeypatch.setattr(PlatformFL, "device_type", "gcu")
-    monkeypatch.setattr(PlatformFL, "vendor_name", vendor)
-    speculative_config = None
-    if feature == "DSpark":
-        speculative_config = SimpleNamespace(method="dspark")
-    elif feature in ("mixed-KV DFlash", "DFlash2", "LiLiCorr"):
-        speculative_config = SimpleNamespace(
-            method="dflash",
-            draft_model_config=SimpleNamespace(
-                architectures={
-                    "DFlash2": ["DFlash2DraftModel"],
-                    "LiLiCorr": ["LiLiCorrDraftModel"],
-                }.get(feature, []),
-                hf_config=SimpleNamespace(
-                    layer_types=(
-                        ["sliding_attention", "full_attention"]
-                        if feature == "mixed-KV DFlash"
-                        else ["full_attention"]
-                    )
-                ),
-            ),
-        )
-    config = FeatureConfig(
-        attention_config=SimpleNamespace(hisparse_config=None),
-        model_config=SimpleNamespace(is_diffusion=feature == "diffusion"),
-        speculative_config=speculative_config,
-    )
-    assert config.use_v2_model_runner is False
-    with pytest.raises(ValueError, match=feature):
-        PlatformFL.check_and_update_config(config)
+    assert config.parallel_config.worker_cls is None
 
 
 @pytest.mark.parametrize("vendor", ["enflame", "gcu", "iluvatar"])
@@ -250,12 +142,7 @@ def test_enflame_rejects_only_hybrid_speculative_align_cache(
         assert config.parallel_config.worker_cls is None
     else:
         PlatformFL.check_and_update_config(config)
-        expected_worker = (
-            "vllm_fl.worker.iluvatar.IluvatarWorkerFL"
-            if vendor == "iluvatar"
-            else "vllm_fl.worker.worker.WorkerFL"
-        )
-        assert config.parallel_config.worker_cls == expected_worker
+        assert config.parallel_config.worker_cls is None
 
     # Validation must not silently disable speculative decoding or change the
     # requested Mamba cache policy to avoid the unsupported fused-copy path.
@@ -276,7 +163,7 @@ def test_ascend_preserves_full_decode_graphs(monkeypatch, use_v2):
 
     PlatformFL.check_and_update_config(config)
 
-    assert config.parallel_config.worker_cls == "vllm_fl.worker.worker.WorkerFL"
+    assert config.parallel_config.worker_cls is None
     from vllm.config.compilation import CompilationMode
 
     assert config.compilation_config.mode is (
@@ -431,7 +318,7 @@ def test_ascend_forces_breakable_graph_off(monkeypatch, existing):
     assert os.environ["VLLM_USE_BREAKABLE_CUDAGRAPH"] == "0"
 
 
-@pytest.mark.parametrize("vendor", ["metax", "iluvatar"])
+@pytest.mark.parametrize("vendor", ["metax", "iluvatar", "ascend", "mthreads", "enflame", "gcu", "tsingmicro"])
 @pytest.mark.parametrize("requested", [None, "0", "1"])
 def test_register_preserves_upstream_runner_selection(monkeypatch, vendor, requested):
     from types import SimpleNamespace

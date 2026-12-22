@@ -1,6 +1,6 @@
 # Copyright (c) 2025 BAAI. All rights reserved.
 
-"""Contract tests for the FL adaptation of vLLM v0.28.0 GPUWorker."""
+"""Contract tests for the FL adaptation of the upstream GPU worker."""
 
 from types import SimpleNamespace
 
@@ -28,22 +28,17 @@ def test_ascend_does_not_request_cuda_memory_pool(monkeypatch, tag):
     from vllm_fl.worker import worker as worker_module
 
     monkeypatch.setattr(
-        worker_module, "current_platform", SimpleNamespace(device_type="npu")
+        worker_module.hardware, "current_platform", SimpleNamespace(device_type="npu")
     )
 
-    def unavailable_allocator():
-        raise AssertionError("Ascend must not request the CUDA allocator")
-
-    monkeypatch.setattr(
-        worker_module, "get_mem_allocator_instance", unavailable_allocator
-    )
     worker = worker_module.WorkerFL.__new__(worker_module.WorkerFL)
+    worker.model_config = SimpleNamespace(enable_sleep_mode=False)
     with worker._maybe_get_memory_pool_context(tag):
         pass
 
 
 def test_sunrise_process_group_uses_pccl(monkeypatch):
-    from vllm_fl.worker import worker as worker_module
+    from vllm_fl.hardware import worker as worker_module
 
     monkeypatch.setattr(worker_module.current_platform, "device_type", "ptpu")
 
@@ -76,7 +71,7 @@ def test_unmapped_buffers_use_platform_capability(vendor):
 def test_sunrise_process_group_mapping_is_ptpu_only(
     monkeypatch, device_type, flagcx_backend, backend
 ):
-    from vllm_fl.worker import worker as worker_module
+    from vllm_fl.hardware import worker as worker_module
 
     monkeypatch.setattr(worker_module.current_platform, "device_type", device_type)
 
@@ -106,36 +101,16 @@ def test_worker_keeps_target_lifecycle_contract():
     assert not missing, f"WorkerFL is missing v0.28.0 methods: {missing}"
 
 
-def test_worker_selects_v1_or_v2_model_runner():
-    import inspect
-
-    from vllm_fl.hardware.worker import runner_class
-    from vllm_fl.worker.worker import WorkerFL
-
-    assert "runner_class" in inspect.getsource(WorkerFL.init_device)
-    from vllm.v1.worker.gpu.model_runner import GPUModelRunner
-
-    assert runner_class(SimpleNamespace(device_type="cuda"), True) is GPUModelRunner
-
-
-def test_legacy_runner_on_v1_build():
-    from vllm.compilation import monitor
-
-    from vllm_fl.hardware.worker import runner_class
-
-    if not hasattr(monitor, "set_cudagraph_capturing_enabled"):
-        pytest.skip("Legacy FL runner requires the V1 graph capture API")
-    assert runner_class(SimpleNamespace(device_type="cuda"), False).__name__ == "ModelRunnerFL"
-
-
 def test_vendor_update_config_synchronizes_worker_and_runner(monkeypatch):
     import vllm.config
 
-    from vllm_fl.worker.iluvatar import IluvatarWorkerFL
+    from vllm_fl.hardware import iluvatar
+    from vllm_fl.worker.worker import WorkerFL
 
     new_config = object()
     monkeypatch.setattr(vllm.config, "update_config", lambda old, values: new_config)
-    worker = object.__new__(IluvatarWorkerFL)
+    worker = object.__new__(WorkerFL)
+    worker._extensions = iluvatar
     worker.vllm_config = SimpleNamespace(model_config=object())
     worker.model_runner = SimpleNamespace()
     worker.update_config({"model_config": {"dtype": "auto"}})
@@ -146,29 +121,16 @@ def test_vendor_update_config_synchronizes_worker_and_runner(monkeypatch):
         worker.update_config({"unsupported": {}})
 
 
-def test_iluvatar_inherits_device_initialization():
-    from vllm_fl.worker.iluvatar import IluvatarWorkerFL
-    from vllm_fl.worker.worker import WorkerFL
-
-    assert IluvatarWorkerFL.init_device is WorkerFL.init_device
-    assert IluvatarWorkerFL.execute_model is WorkerFL.execute_model
-    assert IluvatarWorkerFL.initialize_from_config is WorkerFL.initialize_from_config
-
-
-@pytest.mark.parametrize("vendor", [False, True])
-@pytest.mark.parametrize("v2,pooling", [(True, True), (True, False), (False, True)])
+@pytest.mark.parametrize("pooling", [True, False])
 @pytest.mark.parametrize("last_rank", [False, True])
-def test_pooling_pipeline_state_is_consumed(
-    monkeypatch, vendor, v2, pooling, last_rank
-):
+def test_pooling_pipeline_state_is_consumed(monkeypatch, pooling, last_rank):
     import inspect
     from contextlib import nullcontext
     from unittest.mock import Mock
 
-    from vllm_fl.worker import iluvatar, worker as shared
+    from vllm_fl.hardware import iluvatar as module
+    from vllm_fl.worker.worker import WorkerFL as cls
 
-    module = shared
-    cls = iluvatar.IluvatarWorkerFL if vendor else shared.WorkerFL
     group = SimpleNamespace(
         is_first_rank=True,
         is_last_rank=last_rank,
@@ -181,7 +143,7 @@ def test_pooling_pipeline_state_is_consumed(
 
     def execute(*args):
         assert not runner.pending
-        runner.pending = v2 and pooling
+        runner.pending = pooling
         return None if last_rank else module.IntermediateTensors({})
 
     def pool():
@@ -193,7 +155,6 @@ def test_pooling_pipeline_state_is_consumed(
     instance = object.__new__(cls)
     instance.__dict__.update(
         model_runner=runner,
-        use_v2_model_runner=v2,
         _pp_send_work=[],
         annotate_profile=lambda _: nullcontext(),
         vllm_config=SimpleNamespace(
@@ -201,13 +162,13 @@ def test_pooling_pipeline_state_is_consumed(
         ),
     )
     # Exercise the real method without inference/profiling decorators or devices.
-    method = inspect.unwrap(cls.execute_model)
+    method = inspect.unwrap(module.execute_model)
     for _ in range(2):
         assert method(instance, SimpleNamespace(total_num_scheduled_tokens=1)) is None
         assert not runner.pending
-    assert runner.calls == (2 if v2 and pooling else 0)
+    assert runner.calls == (2 if pooling else 0)
     assert group.isend_tensor_dict.call_count == (0 if last_rank else 2)
     if not last_rank:
         handles = group.isend_tensor_dict.return_value
-        assert instance._pp_send_work == (handles[1:] if vendor else handles)
+        assert instance._pp_send_work == handles[1:]
         handles[-1].wait.assert_called_once()

@@ -34,7 +34,12 @@ def adapter():
 
     from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 
-    namespace = {"torch": torch, "copy": copy, "Enum": Enum, "GPUModelRunner": GPUModelRunner}
+    namespace = {
+        "torch": torch,
+        "copy": copy,
+        "Enum": Enum,
+        "GPUModelRunner": GPUModelRunner,
+    }
     _load_definitions(
         "vllm_fl/dispatch/backends/vendor/ascend/impl/attention.py",
         {
@@ -50,8 +55,8 @@ def adapter():
         namespace,
     )
     _load_definitions(
-        "vllm_fl/worker/ascend_runner.py",
-        {"_AscendBlockZeroer", "GPUModelRunnerFLV2"},
+        "vllm_fl/kv_cache/ascend/runtime.py",
+        {"_AscendBlockZeroer", "update_requests", "_init_kv_zero_meta"},
         namespace,
     )
     return SimpleNamespace(**namespace)
@@ -86,7 +91,10 @@ def test_v2_phase_uses_exact_lengths(
 
 
 def test_v2_request_update_zeros_then_copies_all_dense_planes(adapter):
-    runner = object.__new__(adapter.GPUModelRunnerFLV2)
+    from vllm_fl.worker.runner import ModelRunnerFL
+
+    runner = object.__new__(ModelRunnerFL)
+    runner._cache_runtime = adapter
     planes = [
         torch.arange(4 * width, dtype=torch.int32).reshape(4, width) + 1
         for width in (3, 8, 8)
@@ -142,11 +150,11 @@ def test_v2_runner_uses_real_upstream_v2_mro():
     pytest.importorskip("vllm")
     from vllm.v1.worker.gpu.model_runner import GPUModelRunner as UpstreamV2
 
-    from vllm_fl.worker.ascend_runner import (
-        GPUModelRunnerFLV2,
+    from vllm_fl.worker.runner import (
+        ModelRunnerFL,
     )
 
-    assert GPUModelRunnerFLV2.__mro__[1] is UpstreamV2
-    modules = {base.__module__ for base in GPUModelRunnerFLV2.__mro__}
+    assert ModelRunnerFL.__mro__[1] is UpstreamV2
+    modules = {base.__module__ for base in ModelRunnerFL.__mro__}
     assert "vllm_fl.worker.model_runner" not in modules
     assert "vllm.v1.worker.gpu_model_runner" not in modules

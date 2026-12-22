@@ -61,6 +61,18 @@ class AscendBackend(Backend):
 
         return fused_experts_impl(*args, **kwargs)
 
+    def topk_sigmoid(self, hidden_states, logits, topk, renormalize, indices_type):
+        from vllm.model_executor.layers.fused_moe.router.fused_topk_router import (
+            get_moe_padding_mask,
+        )
+
+        from .impl.fused_moe import fused_topk
+
+        return fused_topk(
+            logits, topk, renormalize, indices_type, "sigmoid",
+            get_moe_padding_mask(hidden_states.size(0)),
+        )
+
     def topk_softmax(
         self,
         topk_weights,
@@ -68,11 +80,12 @@ class AscendBackend(Backend):
         token_expert_indices,
         gating_output,
         renormalize: bool,
+        *, is_padding=None,
     ):
         from .impl.fused_moe import topk_softmax
 
         return topk_softmax(
-            topk_weights, topk_ids, token_expert_indices, gating_output, renormalize
+            topk_weights, topk_ids, token_expert_indices, gating_output, renormalize, is_padding=is_padding
         )
 
     def silu_and_mul(self, obj, x: torch.Tensor) -> torch.Tensor:

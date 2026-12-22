@@ -8,7 +8,7 @@ This module registers all REFERENCE (PyTorch) implementations.
 
 from __future__ import annotations
 
-from vllm_fl.dispatch.backends.upstream import COMPONENT_OPS
+from vllm_fl.dispatch.backends.upstream import component_ops
 from vllm_fl.dispatch.types import BackendImplKind, BackendPriority, OpImpl
 
 
@@ -108,6 +108,6 @@ def register_builtins(registry) -> None:
             fn,
             priority=BackendPriority.REFERENCE,
         )
-        for op, fn in COMPONENT_OPS.items()
+        for op, fn in component_ops()
     )
     registry.register_many(impls)

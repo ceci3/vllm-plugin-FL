@@ -16,8 +16,8 @@ from vllm.model_executor.layers.fused_moe.router.fused_topk_bias_router import (
 )
 from vllm.model_executor.layers.fused_moe.router.fused_topk_router import (
     FusedTopKRouter,
-    _get_padding_mask,
     fused_topk as upstream_fused_topk,
+    get_moe_padding_mask as _get_padding_mask,
 )
 from vllm.model_executor.layers.fused_moe.router.grouped_topk_router import (
     GroupedTopKRouter,
@@ -376,10 +376,3 @@ class FusedTopKBiasRouterFL(FusedTopKBiasRouter):
             topk_weights = torch.cat([topk_weights, shared_weights], dim=-1)
 
         return topk_weights, topk_ids
-
-
-def replace_router_with_fl() -> None:
-    """Monkey-patch upstream router classes to their FL subclasses (in-place)."""
-    FusedTopKRouter._compute_routing = FusedTopKRouterFL._compute_routing
-    GroupedTopKRouter._compute_routing = GroupedTopKRouterFL._compute_routing
-    FusedTopKBiasRouter._compute_routing = FusedTopKBiasRouterFL._compute_routing

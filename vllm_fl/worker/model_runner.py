@@ -1,3 +1,5 @@
+# Legacy V1 implementation retained for device regression tests only.
+# WorkerFL constructs the upstream-based runner in worker/runner.py.
 # Copyright (c) 2025 BAAI. All rights reserved.
 # Adapted from https://github.com/vllm-project/vllm/blob/v0.28.0/vllm/v1/worker/gpu_model_runner.py
 # Below is the original copyright:

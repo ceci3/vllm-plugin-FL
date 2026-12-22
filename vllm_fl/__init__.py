@@ -275,10 +275,6 @@ def register():
     if vendor_name == "kunlunxin":
         _install_kunlunxin_fla_alias()
 
-    if vendor_name in ("mthreads", "enflame", "gcu", "tsingmicro"):
-        # Choose the legacy runner before VllmConfig reads model defaults.
-        os.environ.setdefault("VLLM_USE_V2_MODEL_RUNNER", "0")
-
     return "vllm_fl.platform.PlatformFL"
 
 
@@ -293,39 +289,6 @@ def register_quant_linear():
     from vllm_fl.quantization.quant_linear import add_oot_quant_kernel
 
     add_oot_quant_kernel()
-
-
-def register_router():
-    from vllm.platforms import current_platform
-
-    # fused_moe import chain triggers cutlass_scaled_mm_supports_fp8 on MUSA
-    if current_platform.device_type == "musa":
-        return
-    from vllm_fl.utils import is_oot_enabled
-
-    if not is_oot_enabled():
-        return
-    from vllm_fl.ops.fused_moe.router import replace_router_with_fl
-
-    replace_router_with_fl()
-
-
-def _register_gdn_packed_decode_patch() -> bool:
-    """Install the packed GDN fix when this vLLM build provides it.
-
-    Vendor images may omit vLLM's FLA package or route GDN through a different
-    implementation. Keep the compatibility hook capability-based: any build
-    carrying the vulnerable kernel is patched, while builds without the
-    required module or symbol remain untouched.
-    """
-    try:
-        patch_module = importlib.import_module("vllm_fl.patches.gdn_packed_decode")
-        patch_fn = patch_module.patch_vllm_packed_gdn_beta
-    except (ImportError, AttributeError) as exc:
-        logger.debug("Packed GDN decode patch is unavailable: %s", exc)
-        return False
-
-    return patch_fn()
 
 
 def _register_qwen4_exp():
@@ -395,7 +358,6 @@ def register_model():
     # CUDA uses the upstream MoE router and quantization kernels.
     if vendor_name != "nvidia":
         register_quant_linear()
-        register_router()
 
     if vendor_name == "iluvatar":
         from vllm_fl.dispatch.backends.vendor.iluvatar.shutdown import (
@@ -403,10 +365,6 @@ def register_model():
         )
 
         install_worker_cleanup()
-
-    if vendor_name != "nvidia":
-        # The native CUDA path preserves packed GDN beta precision.
-        _register_gdn_packed_decode_patch()
 
     if vendor_name in ("nvidia", "thead"):
         _register_qwen4_exp()

@@ -76,6 +76,46 @@ class TestCallOp:
         result = call_op("test_call_op", 5, multiplier=3)
         assert result == 15
 
+    @pytest.mark.parametrize("strict", [False, True])
+    def test_dynamic_eligibility_after_warmup(self, strict):
+        mgr = get_default_manager()
+        mgr._state.initialized = True
+        mgr._state.init_pid = os.getpid()
+        kind = BackendImplKind.REFERENCE
+        mgr.registry.register_many([
+            OpImpl("dynamic", "small", kind, lambda x: "A", priority=2,
+                   supports=lambda x: x < 32),
+            OpImpl("dynamic", "large", kind, lambda x: "B", priority=1),
+        ])
+        set_global_policy(SelectionPolicy(strict=strict))
+        cached = CachedOp("dynamic")
+        warmup_cached_ops(mgr, amd_compile=True)
+        for fn in (cached, resolve_op("dynamic"), lambda x: mgr.call("dynamic", x),
+                   lambda x: mgr.call_once("dynamic", x)):
+            assert [fn(x) for x in (1, 64, 1)] == ["A", "B", "A"]
+        assert not mgr.get_failed_impls()
+
+    def test_no_replay_after_state_write(self):
+        mgr = get_default_manager()
+        mgr._state.initialized = True
+        mgr._state.init_pid = os.getpid()
+        writes = []
+
+        def write():
+            writes.append(1)
+            raise RuntimeError("after write")
+
+        name = "fl_gdn_packed_decode"
+        mgr.registry.register_many([
+            OpImpl(name, "first", BackendImplKind.REFERENCE, write, priority=2),
+            OpImpl(name, "second", BackendImplKind.REFERENCE, write, priority=1),
+        ])
+        cached = CachedOp(name)
+        for count in (1, 2):
+            with pytest.raises(RuntimeError, match="after write"):
+                cached()
+            assert len(writes) == count
+
     def test_call_op_nonexistent_raises(self):
         manager = get_default_manager()
         manager._state.initialized = True
@@ -122,7 +162,7 @@ class TestCallOp:
 
         manager.ensure_initialized = ensure_initialized
         manager._resolve_impl = lambda op_name: SimpleNamespace(
-            op_name=op_name,
+            op_name=op_name, supports=None,
             impl_id="reference.discovered",
         )
         manager._record_first_use = lambda op_name, impl: None

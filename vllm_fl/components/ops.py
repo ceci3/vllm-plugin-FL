@@ -12,6 +12,10 @@ def _call(name, *args, **kwargs):
     return get_default_manager().call_once(name, *args, **kwargs)
 
 
+def packed_decode(**kwargs):
+    return _call("fl_gdn_packed_decode", **kwargs)
+
+
 def chunk_gated_delta_rule(native, *args, **kwargs):
     return _call("fl_gdn_chunk_gated_delta_rule", native, *args, **kwargs)
 
@@ -31,6 +35,12 @@ def causal_conv1d_update(x, state, weight, bias=None, activation=None, *args, **
         *args,
         **kwargs,
     )
+
+
+def topk_sigmoid(hidden_states, logits, topk, renormalize, indices_type):
+    return _call(
+        "topk_sigmoid", hidden_states, logits, topk, renormalize, indices_type
+    )[:2]
 
 
 def topk_softmax(weights, ids, rows, logits, renormalize=False):

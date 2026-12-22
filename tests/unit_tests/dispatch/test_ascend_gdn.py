@@ -11,11 +11,11 @@ pytest.importorskip("torch_npu")
 from vllm.config import VllmConfig, set_current_vllm_config
 from vllm.model_executor.layers.mamba.gdn import qwen_gdn_linear_attn as gdn
 
+from vllm_fl.components.ops import packed_decode
 from vllm_fl.dispatch.backends.vendor.ascend.patch import (
     patch_causal_conv1d,
     patch_fla_ops,
 )
-from vllm_fl.patches.gdn_packed_decode import patch_vllm_packed_gdn_beta
 
 
 def test_ascend_patches_current_qwen_gdn_imports():
@@ -146,7 +146,6 @@ def test_gdn_single_sequence_crosses_chunk_boundary(sequence_length):
 def test_packed_decode_updates_only_selected_padded_states(
     state_indices, key_heads, value_heads
 ):
-    patch_vllm_packed_gdn_beta()
     generator = torch.Generator().manual_seed(31)
     batch_size = len(state_indices)
     q, k = [
@@ -191,7 +190,7 @@ def test_packed_decode_updates_only_selected_padded_states(
         device="npu",
         dtype=torch.bfloat16,
     )
-    gdn.fused_recurrent_gated_delta_rule_packed_decode(
+    packed_decode(
         mixed_qkv=torch.cat([x.flatten(1) for x in (q, k, v)], dim=1).npu(),
         a=a.npu(),
         b=b.npu(),

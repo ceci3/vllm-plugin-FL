@@ -18,10 +18,10 @@ ROOT = Path(__file__).resolve().parents[2] / "vllm_fl"
 def test_ascend_runner_uses_upstream_device_modules():
     from vllm.v1.worker.gpu import model_runner
 
-    from vllm_fl.hardware.worker import runner_class
+    from vllm_fl.worker.runner import ModelRunnerFL
 
     before = model_runner.torch
-    runner = runner_class(SimpleNamespace(device_type="npu"), True)
+    runner = ModelRunnerFL
     assert issubclass(runner, model_runner.GPUModelRunner)
     assert model_runner.torch is before is torch
 

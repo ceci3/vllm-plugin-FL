@@ -12,17 +12,16 @@ import threading
 from dataclasses import dataclass
 from typing import Callable, Dict, Optional, Set, Tuple
 
-from .registry import OpRegistry
-from .policy import SelectionPolicy, get_policy
-from .types import OpImpl, BackendImplKind, match_token
+from .io_common import make_module_tag, make_op_tag, next_exec_order
 from .io_dumper import (
-    dump_before,
     dump_after,
+    dump_before,
     dump_cleanup,
     is_dump_enabled,
 )
-from .io_common import make_module_tag, make_op_tag, next_exec_order
-
+from .policy import SelectionPolicy, get_policy
+from .registry import OpRegistry
+from .types import BackendImplKind, OpImpl, match_token
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +35,13 @@ _RECORDED_FLAGOS_OPS: Set[Tuple[str, str]] = set()  # (op_name, impl_id)
 
 
 def _can_retry_failed_op(op_name: str) -> bool:
-    # QSA prepare mutates the compressor ring and KV cache in place.
-    if op_name == "qsa_prepare" or get_policy().strict:
+    # A kernel may already have updated recurrent state or KV cache.
+    if op_name in {
+        "qsa_prepare", "fl_qsa_prepare", "fl_qsa_store_cache_rows",
+        "fl_gdn_causal_conv1d_fn", "fl_gdn_causal_conv1d_update",
+        "fl_gdn_packed_decode", "fl_gdn_chunk_gated_delta_rule",
+        "gdn_decode", "gdn_prefill",
+    } or get_policy().strict:
         return False
     if op_name not in ("rms_norm", "rotary_embedding"):
         return True
@@ -340,30 +344,7 @@ class OpManager:
         if cached is not None:
             return cached
 
-        candidates = self._compute_candidates(op_name, policy)
-        order = policy.per_op_order_dict.get(op_name) or self._default_order(policy)
-
-        chosen: Optional[OpImpl] = None
-        for token in order:
-            matches = [c for c in candidates if match_token(c, token)]
-            if not matches:
-                continue
-
-            matches.sort(key=lambda x: (x.priority, x.impl_id), reverse=True)
-            chosen = matches[0]
-            break
-
-        if chosen is None:
-            if policy.strict:
-                raise RuntimeError(
-                    f"No implementation available for op='{op_name}' under strict policy. "
-                    f"Candidates: {[c.impl_id for c in candidates]}"
-                )
-            raise RuntimeError(
-                f"No implementation selected for op='{op_name}'. "
-                f"Candidates: {[c.impl_id for c in candidates]}, Order: {order}"
-            )
-
+        chosen = self.resolve_candidates(op_name)[0]
         self._dispatch_cache[cache_key] = chosen
 
         if _DISPATCH_DEBUG:
@@ -423,7 +404,12 @@ class OpManager:
         Raises:
             RuntimeError: If no implementation found
         """
-        return self._resolve_impl(op_name).fn
+        impl = self._resolve_impl(op_name)
+        if impl.supports is None:
+            return impl.fn
+        from functools import partial
+
+        return partial(self.call, op_name)
 
     def resolve_candidates(self, op_name: str) -> list[OpImpl]:
         """
@@ -477,11 +463,21 @@ class OpManager:
         self._candidates_cache[cache_key] = unique_candidates
         return unique_candidates
 
-    def _select_for_inputs(self, op_name, args, kwargs) -> OpImpl:
+    def _eligible(self, op_name, args, kwargs, *, skip_failed=False):
+        # A shape mismatch applies to this batch only. Only execution errors
+        # can put an implementation in the failure cache.
+        failed = self._failed_impls.get(op_name, ()) if skip_failed else ()
         for impl in self.resolve_candidates(op_name):
+            if impl.impl_id in failed:
+                continue
             if impl.supports is None or impl.supports(*args, **kwargs):
-                return impl
-        raise RuntimeError(f"No allowed implementation supports these inputs for '{op_name}'")
+                yield impl
+
+    def _select_for_inputs(self, op_name, args, kwargs) -> OpImpl:
+        impl = next(self._eligible(op_name, args, kwargs), None)
+        if impl is None:
+            raise RuntimeError(f"No allowed implementation supports these inputs for '{op_name}'")
+        return impl
 
     def call_once(self, op_name: str, *args, **kwargs):
         """Select before launch. Never replay an operation that may have written state."""
@@ -557,71 +553,29 @@ class OpManager:
                          if the primary implementation fails (strict mode)
         """
         if not _can_retry_failed_op(op_name):
-            impl = self._resolve_impl(op_name)
-            self._record_first_use(op_name, impl)
-
-            return self._call_with_hooks(op_name, impl.fn, args, kwargs)
-        candidates = self.resolve_candidates(op_name)
+            return self.call_once(op_name, *args, **kwargs)
         last_error = None
-
-        # Get failed implementations for this op (skip them)
-        failed_impl_ids = self._failed_impls.get(op_name, set())
-
-        # Filter out failed implementations
-        available_candidates = [
-            impl for impl in candidates if impl.impl_id not in failed_impl_ids
-        ]
-
-        if not available_candidates:
-            # All implementations have failed before, raise error
-            raise RuntimeError(
-                f"All implementations for op='{op_name}' have failed previously. "
-                f"Failed impl_ids: {failed_impl_ids}"
-            )
-
-        for idx, impl in enumerate(available_candidates):
+        attempts = 0
+        for impl in self._eligible(op_name, args, kwargs, skip_failed=True):
+            self._record_first_use(op_name, impl)
+            attempts += 1
             try:
-                # Log primary implementation or fallback attempts
-                if idx == 0:
-                    # Primary implementation
-                    self._record_first_use(op_name, impl)
-                else:
-                    # Always log fallback attempts (these are important runtime events)
-                    logger.info(
-                        f"Op '{op_name}' fallback to '{impl.impl_id}' "
-                        f"(kind={impl.kind.value}, vendor={impl.vendor})"
-                    )
-
                 result = self._call_with_hooks(op_name, impl.fn, args, kwargs)
-
-                # Update tracked impl_id on success (for fallback case)
-                if idx > 0:
-                    with self._lock:
-                        self._called_ops[op_name] = impl.impl_id
-                if impl.kind == BackendImplKind.DEFAULT:
-                    _record_default_flagos_op(op_name, impl)
-
-                return result
-
-            except Exception as e:
-                last_error = e
-                # Mark this implementation as failed
+            except Exception as exc:
+                last_error = exc
                 self._mark_failed_impl(op_name, impl.impl_id)
+                logger.warning("Implementation %s failed for %s: %s", impl.impl_id, op_name, exc)
+                continue
+            if impl.kind == BackendImplKind.DEFAULT:
+                _record_default_flagos_op(op_name, impl)
+            return result
 
-                if idx < len(available_candidates) - 1:
-                    # Not the last candidate, log warning and try next
-                    logger.warning(
-                        f"Implementation '{impl.impl_id}' failed for op '{op_name}': {e}"
-                    )
-                else:
-                    # Last candidate failed, log error
-                    logger.error(
-                        f"Last implementation '{impl.impl_id}' failed for op '{op_name}': {e}"
-                    )
-
-        # All implementations failed
+        if last_error is None:
+            if self._failed_impls.get(op_name):
+                raise RuntimeError(f"All eligible implementations for op='{op_name}' have failed previously")
+            raise RuntimeError(f"No allowed implementation supports these inputs for '{op_name}'")
         raise RuntimeError(
-            f"All {len(available_candidates)} implementation(s) failed for op='{op_name}'. "
+            f"All {attempts} implementation(s) failed for op='{op_name}'. "
             f"Last error: {last_error}"
         ) from last_error
 

@@ -198,9 +198,11 @@ class CachedOp:
         if mgr is None:
             mgr = get_default_manager()
         impl = mgr._resolve_impl(self._op_name)
-        mgr._record_first_use(self._op_name, impl)
-        self._impl = impl
-        self._use_manager_call = False
+        # Only unconditional choices can be cached across batches.
+        self._use_manager_call = impl.supports is not None
+        self._impl = None if self._use_manager_call else impl
+        if not self._use_manager_call:
+            mgr._record_first_use(self._op_name, impl)
         self._manager_id = id(mgr)
         self._manager_epoch = mgr.policy_epoch
         self._policy_epoch = get_policy_epoch()
@@ -227,41 +229,22 @@ class CachedOp:
         if is_dump_enabled():
             return mgr.call(self._op_name, *args, **kwargs)
 
-        manager_epoch = mgr.policy_epoch
-        manager_id = id(mgr)
-        policy_epoch = get_policy_epoch()
         if (
-            self._manager_id != manager_id
-            or self._manager_epoch != manager_epoch
-            or self._policy_epoch != policy_epoch
+            self._manager_id != id(mgr)
+            or self._manager_epoch != mgr.policy_epoch
+            or self._policy_epoch != get_policy_epoch()
         ):
-            self._impl = None
-            self._use_manager_call = False
-
+            self._amd_compile_ready = False
+            self.warmup(mgr)
         if self._use_manager_call:
             return mgr.call(self._op_name, *args, **kwargs)
-
         impl = self._impl
-        if (
-            impl is None
-            or self._manager_id != manager_id
-            or self._manager_epoch != manager_epoch
-            or self._policy_epoch != policy_epoch
-        ):
-            impl = mgr._resolve_impl(self._op_name)
-            mgr._record_first_use(self._op_name, impl)
-            self._impl = impl
-            # resolve() can initialize the manager and bump its epoch.
-            self._manager_id = manager_id
-            self._manager_epoch = mgr.policy_epoch
-            self._policy_epoch = get_policy_epoch()
-
         try:
             return impl.fn(*args, **kwargs)
         except Exception:
-            self._impl = None
             if not _can_retry_failed_op(self._op_name):
                 raise
+            self._impl = None
             mgr._mark_failed_impl(self._op_name, impl.impl_id)
             self._use_manager_call = True
             return mgr.call(self._op_name, *args, **kwargs)
@@ -279,7 +262,7 @@ def warmup_cached_ops(mgr=None, *, amd_compile: bool = False) -> None:
             cached_op.warmup(mgr)
             if amd_compile:
                 cached_op._amd_compile_ready = (
-                    _OP_FAST_PATH_ENABLED and not is_dump_enabled()
+                    _OP_FAST_PATH_ENABLED and not is_dump_enabled() and cached_op._impl is not None
                 )
         except RuntimeError:
             # Optional ops can be unavailable on the active platform.

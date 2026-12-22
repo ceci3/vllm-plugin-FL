@@ -7,37 +7,20 @@ from types import SimpleNamespace
 import pytest
 
 
-def test_factory_patch_does_not_resolve_lazy_module_attributes(monkeypatch):
-    import sys
-    from types import ModuleType
-
+def test_registration_preserves_upstream_factory_and_router():
     import vllm.model_executor.layers.fused_moe as package
-    import vllm.model_executor.layers.fused_moe.layer as layer
+    from vllm.model_executor.layers.fused_moe.router.fused_topk_router import (
+        FusedTopKRouter,
+    )
 
-    import vllm_fl.ops.custom_ops as custom_ops
+    from vllm_fl.components import register_components
 
-    original = object()
-    replacement = object()
-    cached_model = ModuleType("_fl_test_cached_model")
-    cached_model.FusedMoEFactory = original
-    lazy_module = ModuleType("_fl_test_lazy_module")
-
-    def resolve_attribute(name):
-        raise AssertionError(f"Factory patch triggered a lazy import: {name}")
-
-    lazy_module.__getattr__ = resolve_attribute
-    monkeypatch.setitem(sys.modules, cached_model.__name__, cached_model)
-    monkeypatch.setitem(sys.modules, lazy_module.__name__, lazy_module)
-    monkeypatch.setattr(layer, "FusedMoEFactory", original)
-    monkeypatch.setattr(package, "FusedMoEFactory", original)
-    monkeypatch.setattr(custom_ops, "FusedMoEFactoryFL", replacement)
-
-    custom_ops._patch_fused_moe_factory()
-    custom_ops._patch_fused_moe_factory()  # Repeated worker setup is harmless.
-
-    assert cached_model.FusedMoEFactory is replacement
-    assert layer.FusedMoEFactory is replacement
-    assert package.FusedMoEFactory is replacement
+    factory = package.FusedMoEFactory
+    routing = FusedTopKRouter._compute_routing
+    register_components()
+    register_components()
+    assert package.FusedMoEFactory is factory
+    assert FusedTopKRouter._compute_routing is routing
 
 
 @pytest.mark.parametrize(
@@ -114,7 +97,6 @@ def test_factory_reads_quant_method_from_routed_experts(monkeypatch):
         "UnquantizedFusedMoEMethodFL",
         lambda _config: replacement,
     )
-    monkeypatch.setattr(layer, "replace_router_with_fl", lambda: None)
 
     assert layer.FusedMoEFactoryFL() is runner
     assert runner.replacement is replacement
@@ -143,6 +125,5 @@ def test_factory_preserves_quantized_method(monkeypatch):
         "UnquantizedFusedMoEMethod",
         UpstreamUnquantizedMethod,
     )
-    monkeypatch.setattr(layer, "replace_router_with_fl", lambda: None)
 
     assert layer.FusedMoEFactoryFL() is runner

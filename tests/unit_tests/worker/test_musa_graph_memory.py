@@ -276,74 +276,35 @@ def test_capture_errors_propagate_and_cleanup_all_state(profile_factory, fail_at
 def test_exhausted_budget_diagnostics_preserve_accounting(
     device, non_kv_mib, estimate_enabled, expected_mib, error_count
 ):
-    profile = NS(
-        total_consumed=30 * MIB,
-        transient_peak_headroom=(non_kv_mib - 30) * MIB,
-        non_kv_cache_memory=non_kv_mib * MIB,
-        after_profile=NS(free_memory=70 * MIB),
+    from unittest.mock import patch
+
+    from vllm.v1.worker.gpu_worker import Worker
+
+    from vllm_fl.hardware import worker as hardware
+    from vllm_fl.worker.worker import WorkerFL
+
+    worker = object.__new__(WorkerFL)
+    worker.device = device + ":0"
+    worker.requested_memory = 80 * MIB
+    worker.cudagraph_memory_estimate = 30 * MIB if estimate_enabled else 0
+    budget = (
+        worker.requested_memory - non_kv_mib * MIB - worker.cudagraph_memory_estimate
     )
-    runner = NS(
-        device=device + ":0",
-        cache_config=NS(kv_cache_memory_bytes=None, gpu_memory_utilization=0.8),
-        init_snapshot=NS(total_memory=100 * MIB, free_memory=100 * MIB),
-        requested_memory=80 * MIB,
-        model_runner=NS(
-            model_memory_usage=30 * MIB,
-            profile_run=Mock(),
-            profile_cudagraph_memory=Mock(return_value=30 * MIB),
-        ),
-        vllm_config=NS(compilation_config=NS(cudagraph_mode=Mode.PIECEWISE)),
-        model_config=NS(multimodal_config=object()),
-        parallel_config=NS(_api_process_count=2),
-    )
-    logger = Mock()
-    reserve = Mock(side_effect=lambda amount, *_: amount)
-    method = _method(
-        "worker.py",
-        "WorkerFL",
-        "determine_available_memory",
-        {
-            "current_platform": NS(
-                device_type=device,
-                is_cuda_alike=lambda: True,
-                torch_device_fn=NS(
-                    mem_get_info=Mock(return_value=(70 * MIB, 100 * MIB))
-                ),
-            ),
-            "maybe_apply_startup_plan": Mock(),
-            "memory_profiling": lambda *args, **kwargs: nullcontext(profile),
-            "nullcontext": nullcontext,
-            "CUDAGraphMode": Mode,
-            "envs": NS(VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS=estimate_enabled),
-            "logger": logger,
-            "init_logger": Mock(return_value=Mock()),
-            "format_gib": str,
-            "reserve_mm_ipc_gpu_memory": reserve,
-        },
-    )
-    assert method(runner) == expected_mib * MIB
-    runner.model_runner.profile_run.assert_called_once()
-    runner.model_runner.profile_cudagraph_memory.assert_called_once()
-    reserve.assert_called_once_with(
-        expected_mib * MIB, runner.model_config.multimodal_config, 2
-    )
-    assert logger.error.call_count == error_count
-    if error_count:
-        message, *values = logger.error.call_args.args
-        assert values == [
-            runner.device,
-            80 * MIB,
-            non_kv_mib * MIB,
-            30 * MIB,
-            (non_kv_mib - 30) * MIB,
-            30 * MIB,
-            30 * MIB,
-            expected_mib * MIB,
-            100 * MIB,
-            70 * MIB,
-            100 * MIB,
-        ]
-        assert "MUSA KV cache memory budget exhausted" in message % tuple(values)
+    with (
+        patch.object(
+            Worker, "determine_available_memory", return_value=budget
+        ) as profile,
+        patch.object(hardware, "current_platform", NS(device_type=device)),
+        patch("vllm_fl.dispatch.warmup_cached_ops"),
+        patch("logging.Logger.error") as error,
+    ):
+        assert worker.determine_available_memory() == expected_mib * MIB
+        profile.assert_called_once_with()
+        assert error.call_count == error_count
+        if error_count:
+            message, *values = error.call_args.args
+            assert "MUSA KV cache memory budget exhausted" in message % tuple(values)
+            assert values[-1] == budget
 
 
 @pytest.fixture

@@ -44,16 +44,15 @@ def fused_topk(
     return weights, ids, token_expert_indices
 
 
-def topk_softmax(
-    topk_weights, topk_ids, token_expert_indices, gating_output, renormalize
-):
-    """Tensor reference for FL's softmax router; its scratch output is unused."""
-    scores = gating_output.float().softmax(dim=-1)
-    weights, indices = scores.topk(topk_weights.shape[-1], dim=-1)
-    if renormalize:
-        weights = weights / weights.sum(dim=-1, keepdim=True)
+def topk_softmax(topk_weights, topk_ids, token_expert_indices, gating_output,
+                 renormalize, *, is_padding=None):
+    weights, ids, rows = fused_topk(
+        gating_output, topk_weights.shape[-1], renormalize, topk_ids.dtype,
+        "softmax", is_padding
+    )
     topk_weights.copy_(weights)
-    topk_ids.copy_(indices.to(topk_ids.dtype))
+    topk_ids.copy_(ids)
+    token_expert_indices.copy_(rows)
     return topk_weights, topk_ids
 
 

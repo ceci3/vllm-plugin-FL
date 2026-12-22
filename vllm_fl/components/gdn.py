@@ -215,7 +215,7 @@ class GDNFL(gdn.QwenGatedDeltaNetAttention):
             return self._replayssm_decode(
                 x, a[:num_tokens], b[:num_tokens], indices, out, attn_metadata
             )
-        gdn.fused_recurrent_gated_delta_rule_packed_decode(
+        ops.packed_decode(
             mixed_qkv=x,
             a=a[:num_tokens],
             b=b[:num_tokens],

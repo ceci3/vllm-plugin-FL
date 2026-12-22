@@ -69,7 +69,7 @@ class TestArmCpuRegistration(unittest.TestCase):
         ):
             self.assertEqual(vllm_fl.register(), "vllm_fl.platform.PlatformFL")
 
-        custom_ops.assert_called_once_with()
+        custom_ops.assert_called_once_with("metax")
         flash_attn.assert_called_once_with()
         get_op_config.assert_called_once_with()
 
@@ -86,8 +86,6 @@ class TestArmCpuRegistration(unittest.TestCase):
             patch.object(vllm_fl, "_arm_cpu_platform") as arm_cpu_platform,
             patch.object(vllm_fl, "_register_flagcx_connector") as flagcx,
             patch.object(vllm_fl, "register_quant_linear") as quant_linear,
-            patch.object(vllm_fl, "register_router") as router,
-            patch.object(vllm_fl, "_register_gdn_packed_decode_patch") as gdn_packed,
             patch(
                 "vllm_fl.utils.DeviceInfo",
                 return_value=SimpleNamespace(vendor_name="metax"),
@@ -108,8 +106,6 @@ class TestArmCpuRegistration(unittest.TestCase):
         adapter_module.install_arm_cpu_packed_w4a8.assert_not_called()
         flagcx.assert_called_once_with()
         quant_linear.assert_called_once_with()
-        router.assert_called_once_with()
-        gdn_packed.assert_called_once_with()
 
     def test_non_arm_cpu_build_is_not_selected(self):
         platforms = _fake_vllm_platforms()

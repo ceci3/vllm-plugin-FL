@@ -3,21 +3,16 @@
 # SPDX-FileCopyrightText: Copyright (c) 2023-2025, Songlin Yang, Yu Zhang
 # The Triton kernel below is adapted from flash-linear-attention via vLLM.
 # The original source was distributed under the MIT license.
-"""Numerical compatibility patch for vLLM's packed GDN decode kernel."""
+"""Local FP32-beta implementation for affected packed GDN kernels."""
 
 from __future__ import annotations
 
-import importlib
 import inspect
-import logging
+from functools import cache
 
 from vllm.third_party.flash_linear_attention.ops.op import exp
 from vllm.triton_utils import tl, triton
 
-logger = logging.getLogger(__name__)
-
-_TARGET_MODULE = "vllm.third_party.flash_linear_attention.ops.fused_recurrent"
-_TARGET_NAME = "fused_recurrent_gated_delta_rule_packed_decode_kernel"
 _VULNERABLE_BETA_EXPRESSION = "tl.sigmoid(b_val).to(b.dtype.element_ty).to(tl.float32)"
 
 
@@ -112,13 +107,8 @@ def _fused_recurrent_gated_delta_rule_packed_decode_kernel_fp32_beta(
     tl.store(p_ht, b_h.to(p_ht.dtype.element_ty), mask=mask_h)
 
 
-_fused_recurrent_gated_delta_rule_packed_decode_kernel_fp32_beta._fl_fp32_beta = True
-
-
-def _kernel_needs_beta_patch(kernel) -> bool:
-    if getattr(kernel, "_fl_fp32_beta", False):
-        return False
-
+@cache
+def needs_fp32_beta(kernel) -> bool:
     python_fn = getattr(kernel, "fn", kernel)
     try:
         source = inspect.getsource(python_fn)
@@ -130,27 +120,69 @@ def _kernel_needs_beta_patch(kernel) -> bool:
     return _VULNERABLE_BETA_EXPRESSION in source
 
 
-def patch_vllm_packed_gdn_beta() -> bool:
-    """Replace the vulnerable vLLM packed GDN kernel with the FP32-beta one.
+def select_packed_decode():
+    # Select once during backend registration, before graph capture.
+    from .upstream import packed_decode as upstream
 
-    Returns ``True`` only when the replacement is applied. The symbol/source
-    checks make the hook idempotent and allow it to no-op once vLLM contains an
-    equivalent upstream fix.
-    """
     try:
-        target_module = importlib.import_module(_TARGET_MODULE)
-        current_kernel = getattr(target_module, _TARGET_NAME)
-    except (ImportError, AttributeError) as exc:
-        logger.debug("Packed GDN decode kernel is unavailable: %s", exc)
-        return False
+        from vllm.third_party.flash_linear_attention.ops.fused_recurrent import (
+            fused_recurrent_gated_delta_rule_packed_decode_kernel as kernel,
+        )
+    except ImportError:
+        return upstream
+    return packed_decode if needs_fp32_beta(kernel) else upstream
 
-    if not _kernel_needs_beta_patch(current_kernel):
-        return False
 
-    setattr(
-        target_module,
-        _TARGET_NAME,
-        _fused_recurrent_gated_delta_rule_packed_decode_kernel_fp32_beta,
+def packed_decode(
+    mixed_qkv,
+    a,
+    b,
+    A_log,
+    dt_bias,
+    scale,
+    initial_state,
+    out,
+    ssm_state_indices,
+    use_qk_l2norm_in_kernel=False,
+):
+    from vllm.third_party.flash_linear_attention.ops.fused_recurrent import (
+        validate_packed_decode_inputs,
     )
-    logger.info("Patched vLLM packed GDN decode to keep beta in FP32")
-    return True
+
+    batch, heads, hv, k, v = validate_packed_decode_inputs(
+        mixed_qkv, a, b, A_log, dt_bias, initial_state, out, ssm_state_indices
+    )
+    bv = min(triton.next_power_of_2(v), 32)
+    nv = triton.cdiv(v, bv)
+    split = batch * hv > 65535
+    grid = (nv, hv, batch) if split else (nv, batch * hv)
+    _fused_recurrent_gated_delta_rule_packed_decode_kernel_fp32_beta[grid](
+        mixed_qkv,
+        a,
+        b,
+        A_log,
+        dt_bias,
+        out,
+        initial_state,
+        initial_state,
+        ssm_state_indices,
+        scale,
+        mixed_qkv.stride(0),
+        a.stride(0),
+        b.stride(0),
+        initial_state.stride(0),
+        initial_state.stride(0),
+        ssm_state_indices.stride(0),
+        heads,
+        hv,
+        k,
+        v,
+        triton.next_power_of_2(k),
+        bv,
+        20.0,
+        use_qk_l2norm_in_kernel,
+        split,
+        num_warps=1,
+        num_stages=3,
+    )
+    return out, initial_state

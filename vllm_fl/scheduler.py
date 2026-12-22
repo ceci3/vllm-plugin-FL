@@ -45,9 +45,7 @@ class _MTPStructuredOutputManager:
             )
 
         if not self._logged_active:
-            logger.warning(
-                "Using plugin-native xGrammar batch mask filling for MTP=1."
-            )
+            logger.warning("Using plugin-native xGrammar batch mask filling for MTP=1.")
             self._logged_active = True
 
         if base._grammar_bitmask is None:
@@ -153,3 +151,13 @@ class AsyncSchedulerFL(_AsyncScheduler):
                 "(max_threads=8)."
             )
         super().__init__(*args, **kwargs)
+
+
+def configure_scheduler(config):
+    scheduler = config.scheduler_config
+    if (
+        scheduler.scheduler_cls is None
+        and scheduler.async_scheduling
+        and config.num_speculative_tokens == 1
+    ):
+        scheduler.scheduler_cls = "vllm_fl.scheduler.AsyncSchedulerFL"

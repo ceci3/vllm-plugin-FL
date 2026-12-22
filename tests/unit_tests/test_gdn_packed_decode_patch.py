@@ -1,17 +1,6 @@
-# Copyright (c) 2026 BAAI. All rights reserved.
-
-from types import SimpleNamespace
-
-import vllm_fl
-from vllm_fl.patches import gdn_packed_decode
-
-
-def test_patch_matches_vllm_028_fla_location_and_kernel_signature():
-    assert gdn_packed_decode._TARGET_MODULE == (
-        "vllm.third_party.flash_linear_attention.ops.fused_recurrent"
-    )
-    replacement = gdn_packed_decode._fused_recurrent_gated_delta_rule_packed_decode_kernel_fp32_beta
-    assert "SPLIT_BATCH_HEAD_GRID" in replacement.arg_names
+# SPDX-License-Identifier: Apache-2.0
+from vllm_fl.dispatch.backends import gdn_packed
+from vllm_fl.dispatch.backends.upstream import component_ops
 
 
 def _vulnerable_kernel():
@@ -24,62 +13,15 @@ def _fixed_kernel():
     return beta_val
 
 
-def test_patch_replaces_vulnerable_kernel(monkeypatch):
-    target = SimpleNamespace(
-        fused_recurrent_gated_delta_rule_packed_decode_kernel=_vulnerable_kernel
-    )
-    monkeypatch.setattr(
-        gdn_packed_decode.importlib, "import_module", lambda _module: target
-    )
-
-    assert gdn_packed_decode.patch_vllm_packed_gdn_beta() is True
-    replacement = target.fused_recurrent_gated_delta_rule_packed_decode_kernel
-    assert replacement is not _vulnerable_kernel
-    assert replacement._fl_fp32_beta is True
-    assert gdn_packed_decode.patch_vllm_packed_gdn_beta() is False
+def test_fp32_needed_only_for_rounded_beta():
+    assert gdn_packed.needs_fp32_beta(_vulnerable_kernel)
+    assert not gdn_packed.needs_fp32_beta(_fixed_kernel)
 
 
-def test_patch_preserves_already_fixed_upstream_kernel(monkeypatch):
-    target = SimpleNamespace(
-        fused_recurrent_gated_delta_rule_packed_decode_kernel=_fixed_kernel
-    )
-    monkeypatch.setattr(
-        gdn_packed_decode.importlib, "import_module", lambda _module: target
-    )
+def test_registration_preserves_upstream_kernel():
+    from vllm.third_party.flash_linear_attention.ops import fused_recurrent as fla
 
-    assert gdn_packed_decode.patch_vllm_packed_gdn_beta() is False
-    assert target.fused_recurrent_gated_delta_rule_packed_decode_kernel is _fixed_kernel
-
-
-def test_patch_is_optional_when_symbol_is_unavailable(monkeypatch):
-    monkeypatch.setattr(
-        gdn_packed_decode.importlib,
-        "import_module",
-        lambda _module: SimpleNamespace(),
-    )
-
-    assert gdn_packed_decode.patch_vllm_packed_gdn_beta() is False
-
-
-def test_registration_is_optional_when_gdn_module_is_unavailable(monkeypatch):
-    def missing_module(_module):
-        raise ModuleNotFoundError("vendor vLLM image does not provide FLA")
-
-    monkeypatch.setattr(vllm_fl.importlib, "import_module", missing_module)
-
-    assert vllm_fl._register_gdn_packed_decode_patch() is False
-
-
-def test_registration_is_not_vendor_gated(monkeypatch):
-    calls = []
-    patch_module = SimpleNamespace(
-        patch_vllm_packed_gdn_beta=lambda: calls.append("patched") or True
-    )
-    monkeypatch.setattr(
-        vllm_fl.importlib,
-        "import_module",
-        lambda module: patch_module,
-    )
-
-    assert vllm_fl._register_gdn_packed_decode_patch() is True
-    assert calls == ["patched"]
+    original = fla.fused_recurrent_gated_delta_rule_packed_decode_kernel
+    impl = dict(component_ops())["fl_gdn_packed_decode"]
+    assert (impl is gdn_packed.packed_decode) == gdn_packed.needs_fp32_beta(original)
+    assert fla.fused_recurrent_gated_delta_rule_packed_decode_kernel is original

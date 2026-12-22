@@ -1,72 +1,41 @@
 # Copyright (c) 2025 BAAI. All rights reserved.
 
-"""CPU behavior tests for WorkerFL's allocator selection.
-
-Only the real method is compiled, so these tests run without importing vLLM or
-initializing hardware. Full Worker import tests remain in test_worker.py.
-"""
-
-import ast
 from contextlib import AbstractContextManager, nullcontext
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import pytest
 
 
-@pytest.fixture(scope="module")
-def memory_pool_code():
-    source_path = Path(__file__).resolve().parents[3] / "vllm_fl/worker/worker.py"
-    module = ast.parse(
-        source_path.read_text(encoding="utf-8"), filename=str(source_path)
-    )
-    (worker,) = [
-        node
-        for node in module.body
-        if isinstance(node, ast.ClassDef) and node.name == "WorkerFL"
-    ]
-    (method,) = [
-        node
-        for node in worker.body
-        if isinstance(node, ast.FunctionDef)
-        and node.name == "_maybe_get_memory_pool_context"
-    ]
-    assert not method.decorator_list, "Include method decorators in the CPU harness"
-    return compile(ast.Module(body=[method], type_ignores=[]), str(source_path), "exec")
-
-
 @pytest.fixture
-def memory_pool_worker(memory_pool_code):
+def memory_pool_worker(monkeypatch):
+    from vllm_fl.worker import worker as fl_worker
+
     def make_worker(platform, *, enable_cumem_allocator, enable_sleep_mode):
         allocator = Mock()
         allocator.get_current_usage.return_value = 0
         allocator.use_memory_pool.return_value = nullcontext("allocator")
         get_allocator = Mock(return_value=allocator)
-        namespace = {
-            "AbstractContextManager": AbstractContextManager,
-            "nullcontext": nullcontext,
-            "current_platform": SimpleNamespace(
-                device_type="npu" if platform == "ascend" else platform,
-                is_cuda_alike=lambda: platform in {"cuda", "musa"},
-                is_xpu=lambda: platform == "xpu",
-                is_cpu=lambda: platform == "cpu",
-                is_sleep_mode_available=lambda: platform in {"cuda", "xpu"},
-            ),
-            "get_mem_allocator_instance": get_allocator,
-        }
-        exec(memory_pool_code, namespace)
-        worker = SimpleNamespace(
-            vllm_config=SimpleNamespace(
-                model_config=SimpleNamespace(
-                    enable_cumem_allocator=enable_cumem_allocator,
-                    enable_sleep_mode=enable_sleep_mode,
-                )
+        platform_stub = SimpleNamespace(
+            device_type="npu" if platform == "ascend" else platform,
+            is_cuda_alike=lambda: platform in {"cuda", "musa"},
+            is_xpu=lambda: platform == "xpu",
+            is_cpu=lambda: platform == "cpu",
+            is_sleep_mode_available=lambda: platform in {"cuda", "xpu"},
+        )
+        monkeypatch.setattr(fl_worker.hardware, "current_platform", platform_stub)
+        monkeypatch.setattr(
+            fl_worker.hardware, "get_mem_allocator_instance", get_allocator
+        )
+        worker = object.__new__(fl_worker.WorkerFL)
+        worker.vllm_config = SimpleNamespace(
+            model_config=SimpleNamespace(
+                enable_cumem_allocator=enable_cumem_allocator,
+                enable_sleep_mode=enable_sleep_mode,
             )
         )
-
-        def memory_pool(tag):
-            return namespace["_maybe_get_memory_pool_context"](worker, tag)
+        worker.model_config = worker.vllm_config.model_config
+        memory_pool = worker._maybe_get_memory_pool_context
 
         return memory_pool, get_allocator, allocator
 

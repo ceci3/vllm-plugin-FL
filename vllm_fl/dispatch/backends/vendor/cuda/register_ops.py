@@ -8,7 +8,7 @@ This module registers all VENDOR (CUDA) implementations.
 
 from __future__ import annotations
 
-from vllm_fl.dispatch.backends.upstream import COMPONENT_OPS
+from vllm_fl.dispatch.backends.upstream import component_ops
 from vllm_fl.dispatch.types import BackendImplKind, BackendPriority, OpImpl
 
 
@@ -136,6 +136,6 @@ def register_builtins(registry) -> None:
             vendor="cuda",
             priority=BackendPriority.VENDOR,
         )
-        for op, native in COMPONENT_OPS.items()
+        for op, native in component_ops()
     )
     registry.register_many(impls)

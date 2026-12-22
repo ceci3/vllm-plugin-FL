@@ -421,13 +421,13 @@ class AscendV2GraphTests(unittest.TestCase):
     def test_runner_construction_does_not_require_model_state_before_load(self):
         source = (
             Path(__file__).resolve().parents[2]
-            / "vllm_fl/worker/ascend_runner.py"
+            / "vllm_fl/worker/runner.py"
         )
         tree = ast.parse(source.read_text(encoding="utf-8"))
         runner = next(
             node
             for node in tree.body
-            if isinstance(node, ast.ClassDef) and node.name == "GPUModelRunnerFLV2"
+            if isinstance(node, ast.ClassDef) and node.name == "ModelRunnerFL"
         )
         constructor = next(
             node
@@ -450,6 +450,7 @@ class AscendV2GraphTests(unittest.TestCase):
 
         namespace = {
             "UpstreamRunner": UpstreamRunner,
+            "cache_runtime": lambda device: SimpleNamespace(configure=lambda *_: None),
             "VllmConfig": object,
             "torch": torch,
             "CUDAGraphMode": _Mode,

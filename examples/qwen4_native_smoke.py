@@ -25,7 +25,7 @@ def check_model(model):
     assert get_platform_name() == "nvidia"
     assert current_platform.is_cuda()
     worker = model.vllm_config.parallel_config.worker_cls
-    assert worker == "vllm_fl.worker.native.NativeWorkerFL", worker
+    assert worker == "vllm_fl.worker.worker.WorkerFL", worker
     print("Worker", worker)
     print("Platform", type(current_platform).__name__)
     backbone = model.model
@@ -141,6 +141,13 @@ def main():
             kv_cache_memory_bytes=134217728,
             disable_log_stats=True,
         )
+        if tp == 1:
+            from vllm_fl.worker.runner import ModelRunnerFL
+            from vllm_fl.worker.worker import WorkerFL
+
+            worker = llm.llm_engine.model_executor.driver_worker.worker
+            assert type(worker) is WorkerFL
+            assert type(worker.model_runner) is ModelRunnerFL
         model_type = llm.apply_model(check_model)
         assert model_type == ["vllm_fl.models.qwen4_exp.model"], model_type
         # In the unfused case the second prompt spans two scheduler steps.

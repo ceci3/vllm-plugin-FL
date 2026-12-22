@@ -41,19 +41,19 @@ def test_flagcx_routes_collectives_through_fl(monkeypatch):
 def test_native_worker_delegates_to_target_version_gpu_worker():
     from vllm.v1.worker.gpu_worker import Worker as NativeGPUWorker
 
-    from vllm_fl.worker.native import NativeWorkerFL
+    from vllm_fl.worker.worker import WorkerFL
 
-    assert issubclass(NativeWorkerFL, NativeGPUWorker)
-    assert NativeWorkerFL.load_model is NativeGPUWorker.load_model
+    assert issubclass(WorkerFL, NativeGPUWorker)
+    assert WorkerFL.load_model is NativeGPUWorker.load_model
 
 
 def test_native_worker_initializes_io_dump_once_after_model_load():
     from types import SimpleNamespace
     from unittest.mock import Mock, patch
 
-    from vllm_fl.worker.native import NativeWorkerFL
+    from vllm_fl.worker.worker import WorkerFL
 
-    worker = object.__new__(NativeWorkerFL)
+    worker = object.__new__(WorkerFL)
     worker._fl_io_dump_initialized = False
     worker.model_config = SimpleNamespace(enforce_eager=True)
     model = object()
@@ -85,16 +85,15 @@ def test_native_worker_import_does_not_load_legacy_worker():
         class RejectLegacyWorker(importlib.abc.MetaPathFinder):
             def find_spec(self, fullname, path=None, target=None):
                 if fullname in {
-                    "vllm_fl.worker.worker",
                     "vllm_fl.worker.model_runner",
                 }:
                     raise AssertionError(f"NVIDIA imported legacy module: {fullname}")
                 return None
 
         sys.meta_path.insert(0, RejectLegacyWorker())
-        from vllm_fl.worker.native import NativeWorkerFL
+        from vllm_fl.worker.worker import WorkerFL
         from vllm.v1.worker.gpu_worker import Worker
-        assert issubclass(NativeWorkerFL, Worker)
+        assert issubclass(WorkerFL, Worker)
         """
     )
     result = subprocess.run(
@@ -104,9 +103,13 @@ def test_native_worker_import_does_not_load_legacy_worker():
 
 
 def test_native_worker_inherits_device_and_runner_setup():
+    from unittest.mock import patch
+
     from vllm.v1.worker.gpu_worker import Worker
 
-    from vllm_fl.worker.native import NativeWorkerFL
+    from vllm_fl.worker.worker import WorkerFL
 
-    assert NativeWorkerFL.init_device is Worker.init_device
-    assert NativeWorkerFL.load_model is Worker.load_model
+    with patch.object(Worker, "init_device") as init:
+        object.__new__(WorkerFL).init_device()
+    init.assert_called_once_with()
+    assert WorkerFL.load_model is Worker.load_model

@@ -5,27 +5,40 @@ from types import SimpleNamespace
 
 import pytest
 
-from vllm_fl.hardware.worker import runner_class, use_upstream_runner
 
+@pytest.mark.parametrize(
+    "device", ["cuda", "npu", "musa", "gcu", "txda", "xpu", "ptpu"]
+)
+def test_shared_runner_route(device):
+    from unittest.mock import patch
 
-@pytest.mark.parametrize("vendor", ["nvidia", "amd", "iluvatar", "thead", "other"])
-def test_cuda_compatible_workers_share_runner(vendor):
     from vllm.v1.worker.gpu.model_runner import GPUModelRunner
+    from vllm.v1.worker.gpu_worker import Worker
 
-    device = SimpleNamespace(device_type="cuda", vendor_name=vendor)
-    assert use_upstream_runner(SimpleNamespace(), device)
-    assert runner_class(device, True) is GPUModelRunner
+    from vllm_fl.worker.runner import ModelRunnerFL
+    from vllm_fl.worker.worker import WorkerFL
+
+    assert issubclass(WorkerFL, Worker)
+    assert ModelRunnerFL.execute_model is GPUModelRunner.execute_model
+    assert ModelRunnerFL.sample_tokens is GPUModelRunner.sample_tokens
+    worker = object.__new__(WorkerFL)
+    worker.vllm_config = SimpleNamespace(is_mm_encoder_only=False)
+    worker.device = SimpleNamespace(type=device)
+    with patch.object(ModelRunnerFL, "__init__", return_value=None) as init:
+        assert type(worker._make_model_runner()) is ModelRunnerFL
+        init.assert_called_once_with(worker.vllm_config, worker.device)
 
 
-@pytest.mark.parametrize("device_type", ["musa", "gcu", "txda"])
-def test_legacy_devices_preserve_runner_contract(device_type):
-    platform = SimpleNamespace(device_type=device_type)
-    assert not use_upstream_runner(SimpleNamespace(), platform)
+def test_scheduler_configured_before_worker_preserves_explicit_choice():
+    from vllm_fl.scheduler import configure_scheduler
 
-
-def test_explicit_runner_choice():
-    platform = SimpleNamespace(device_type="cuda")
-    assert not use_upstream_runner(SimpleNamespace(use_v2_model_runner=False), platform)
+    scheduler = SimpleNamespace(async_scheduling=True, scheduler_cls=None)
+    config = SimpleNamespace(scheduler_config=scheduler, num_speculative_tokens=1)
+    configure_scheduler(config)
+    assert scheduler.scheduler_cls == "vllm_fl.scheduler.AsyncSchedulerFL"
+    scheduler.scheduler_cls = "custom.Scheduler"
+    configure_scheduler(config)
+    assert scheduler.scheduler_cls == "custom.Scheduler"
 
 
 def test_ascend_metadata_preserves_scheduler_counts():

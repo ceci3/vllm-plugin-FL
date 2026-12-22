@@ -40,12 +40,10 @@ def _load_function(path, name, namespace, *, class_name=None):
 
 
 @pytest.mark.parametrize("requested", [None, "0", "1"])
-def test_txda_registration_defaults_to_fl_runner_and_preserves_explicit_choice(
-    monkeypatch, requested
-):
-    fake_utils = ModuleType("vllm_fl.utils")
-    fake_utils.DeviceInfo = lambda: SimpleNamespace(vendor_name="tsingmicro")
-    monkeypatch.setitem(sys.modules, "vllm_fl.utils", fake_utils)
+def test_txda_registration_preserves_runner_environment(monkeypatch, requested):
+    hardware = ModuleType("vllm_fl.hardware")
+    hardware.detect_vendor = lambda: "tsingmicro"
+    monkeypatch.setitem(sys.modules, "vllm_fl.hardware", hardware)
     if requested is None:
         monkeypatch.delenv("VLLM_USE_V2_MODEL_RUNNER", raising=False)
     else:
@@ -64,9 +62,7 @@ def test_txda_registration_defaults_to_fl_runner_and_preserves_explicit_choice(
     register = _load_function("vllm_fl/__init__.py", "register", namespace)
 
     assert register() == "vllm_fl.platform.PlatformFL"
-    assert os.environ["VLLM_USE_V2_MODEL_RUNNER"] == (
-        "0" if requested is None else requested
-    )
+    assert os.environ.get("VLLM_USE_V2_MODEL_RUNNER") == requested
 
 
 class _CompilationMode(IntEnum):
@@ -142,10 +138,12 @@ def _config(
     )
 
 
-def test_txda_rejects_explicit_upstream_v2_runner(configure_platform):
-    platform = SimpleNamespace(device_type="txda", vendor_name="tsingmicro")
-    with pytest.raises(ValueError, match="VLLM_USE_V2_MODEL_RUNNER=0"):
-        configure_platform(platform, SimpleNamespace(use_v2_model_runner=True))
+def test_txda_accepts_shared_runner(configure_platform):
+    config = _config()
+    config.use_v2_model_runner = True
+    configure_platform(
+        SimpleNamespace(device_type="txda", vendor_name="tsingmicro"), config
+    )
 
 
 @pytest.mark.parametrize(
@@ -226,7 +224,10 @@ def test_txda_eager_preserves_launch_environment(
 )
 def test_txda_reports_no_static_graph_support(device, vendor, expected):
     method = _load_function(
-        "vllm_fl/hardware/legacy_platform.py", "support_static_graph_mode", {}, class_name="LegacyPlatform"
+        "vllm_fl/hardware/legacy_platform.py",
+        "support_static_graph_mode",
+        {},
+        class_name="LegacyPlatform",
     )
     assert method(SimpleNamespace(device_type=device, vendor_name=vendor)) is expected
 
@@ -236,7 +237,7 @@ def test_txda_accepts_eager_configuration(configure_platform):
     configure_platform(
         SimpleNamespace(device_type="txda", vendor_name="tsingmicro"), config
     )
-    assert config.parallel_config.worker_cls == "vllm_fl.worker.worker.WorkerFL"
+    assert config.parallel_config.worker_cls is None  # PlatformFL owns selection.
     assert config.cache_config.block_size == 16
 
 
@@ -256,7 +257,7 @@ def test_txda_accepts_explicitly_disabled_speculative_decoding(configure_platfor
     configure_platform(
         SimpleNamespace(device_type="txda", vendor_name="tsingmicro"), config
     )
-    assert config.parallel_config.worker_cls == "vllm_fl.worker.worker.WorkerFL"
+    assert config.parallel_config.worker_cls is None  # PlatformFL owns selection.
 
 
 def test_speculative_guard_does_not_disable_other_backends(configure_platform):
@@ -291,10 +292,9 @@ def txda_memory_budget(monkeypatch):
         ),
     }
     determine = _load_function(
-        "vllm_fl/worker/worker.py",
-        "determine_available_memory",
+        "vllm_fl/hardware/worker.py",
+        "memory_budget",
         namespace,
-        class_name="WorkerFL",
     )
 
     def budget(explicit=None):

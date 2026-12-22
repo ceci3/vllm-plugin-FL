@@ -12,25 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Import health smoke tests for vllm_fl.worker modules.
-
-These tests exist to catch broken top-level imports that the rest of the
-unit-test suite (and the CI stack check) never exercise. The CI stack
-check only imports ``vllm_fl.worker.native.NativeWorkerFL``, which
-delegates to upstream and never imports ``model_runner`` at module
-level. When the v2 model runner is the default (as on vLLM 0.32.0 with
-Triton present), ``vllm_fl.worker.model_runner`` is never imported in any
-CI job, so a stale top-level ``import`` of a removed upstream symbol would
-slip through. This module closes that gap.
-"""
+"""Verify that the shared runner and the device cache adapter load independently."""
 
 
 def test_model_runner_imports():
-    """Top-level import of vllm_fl.worker.model_runner must succeed.
+    from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 
-    This guards against stale imports of symbols removed by upstream vLLM
-    version bumps (e.g. _reshape_attention_kv_cache removed in 0.32.0).
-    """
-    import vllm_fl.worker.model_runner as mod  # noqa: F401
+    from vllm_fl.worker.runner import ModelRunnerFL
 
-    assert mod is not None
+    assert issubclass(ModelRunnerFL, GPUModelRunner)
+
+
+def test_cache_adapter_imports():
+    from vllm_fl.kv_cache.ascend import runtime
+
+    assert callable(runtime.initialize_kv_cache)

@@ -70,6 +70,14 @@ def register_builtins(registry: OpRegistry) -> None:
 
     impls = [
         OpImpl(
+            op_name="topk_sigmoid",
+            impl_id="vendor.ascend",
+            kind=BackendImplKind.VENDOR,
+            fn=_bind_is_available(backend.topk_sigmoid, is_avail),
+            vendor="ascend",
+            priority=BackendPriority.VENDOR,
+        ),
+        OpImpl(
             op_name="topk_softmax",
             impl_id="vendor.ascend",
             kind=BackendImplKind.VENDOR,

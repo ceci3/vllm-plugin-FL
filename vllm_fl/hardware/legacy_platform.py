@@ -373,35 +373,8 @@ class LegacyPlatform(_PlatformBase):
     @classmethod
     def check_and_update_config(cls, vllm_config: "VllmConfig") -> None:
         if cls.device_type == "gcu":
-            if getattr(vllm_config, "use_v2_model_runner", False):
-                raise ValueError(
-                    "Enflame requires ModelRunnerFL; the upstream V2 runner is "
-                    "not supported on GCU. Set VLLM_USE_V2_MODEL_RUNNER=0."
-                )
-            # The default V1 override takes precedence over upstream's automatic
-            # V2 selection. Reject features that V1 cannot execute faithfully.
-            v2_only_features = []
+            model_config = vllm_config.model_config
             speculative_config = getattr(vllm_config, "speculative_config", None)
-            if speculative_config is not None:
-                if speculative_config.method == "dspark":
-                    v2_only_features.append("DSpark")
-                elif speculative_config.method == "dflash":
-                    if vllm_config._dflash_needs_multi_kv_group():
-                        v2_only_features.append("mixed-KV DFlash")
-                    if vllm_config._is_dflash_candidate_draft():
-                        v2_only_features.append(
-                            "DFlash candidate head (DFlash2/LiLiCorr)"
-                        )
-            model_config = getattr(vllm_config, "model_config", None)
-            if model_config is not None and getattr(
-                model_config, "is_diffusion", False
-            ):
-                v2_only_features.append("diffusion")
-            if v2_only_features:
-                raise ValueError(
-                    "Enflame ModelRunnerFL does not support these V2-only features: "
-                    + ", ".join(v2_only_features)
-                )
             if (
                 getattr(model_config, "is_hybrid", False)
                 and speculative_config is not None
@@ -424,15 +397,6 @@ class LegacyPlatform(_PlatformBase):
             # method during construction; backend selection happens later.
             patch_mm_encoder_attention()
 
-        if cls.device_type in {"musa", "txda"} and getattr(vllm_config, "use_v2_model_runner", False):
-            platform_name = {
-                "musa": "MUSA",
-                "txda": "Tsingmicro TXDA",
-            }[cls.device_type]
-            raise ValueError(
-                f"{platform_name} requires ModelRunnerFL; the upstream V2 runner uses "
-                "unsupported CUDA/UVA APIs. Set VLLM_USE_V2_MODEL_RUNNER=0."
-            )
         model_config = vllm_config.model_config
         if cls.vendor_name == "thead":
             from vllm_fl.models.qwen4_exp import configure_model
@@ -444,7 +408,7 @@ class LegacyPlatform(_PlatformBase):
                 raise ValueError(
                     "Tsingmicro TXDA does not support speculative decoding; "
                     "the fused speculative Mamba state-copy path is unsupported. "
-                    "Remove --speculative-config to use the FL/V1 runner."
+                    "Remove --speculative-config."
                 )
             parallel_config.disable_custom_all_reduce = True
             if any(
@@ -488,12 +452,6 @@ class LegacyPlatform(_PlatformBase):
                 # Revalidate after changing MLA/KV-head semantics so DCP and TP
                 # constraints are checked against the dense architecture.
                 model_config.verify_with_parallel_config(parallel_config)
-        parallel_config.worker_cls = (
-            "vllm_fl.worker.iluvatar.IluvatarWorkerFL"
-            if cls.vendor_name == "iluvatar"
-            else "vllm_fl.worker.worker.WorkerFL"
-        )
-
         scheduler_config = vllm_config.scheduler_config
         if (
             model_config is not None
