@@ -13,3 +13,10 @@ def platform_vendor(platform) -> str:
     if getattr(platform, "is_cuda", None) and platform.is_cuda():
         return "nvidia"
     return getattr(platform, "vendor_name", None) or "unknown"
+
+
+def requires_aligned_state() -> bool:
+    """T-Head requires aligned state views and a distinct index cache layout."""
+    from vllm.platforms import current_platform
+
+    return getattr(current_platform, "vendor_name", None) == "thead"

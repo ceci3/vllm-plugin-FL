@@ -10,6 +10,36 @@ import torch
 
 @unittest.skipUnless(torch.cuda.is_available() and torch.version.cuda, "requires CUDA")
 class TestComponentOps(unittest.TestCase):
+    def test_vendor_default_allows_one_flaggems_kernel(self):
+        import os
+
+        from vllm_fl.dispatch import OpManager, policy_context
+        from vllm_fl.dispatch.policy import policy_from_env
+
+        name = "fl_ihc_gate_mix"
+        x = torch.randn(8, 256, dtype=torch.bfloat16, device="cuda")
+        logits = torch.randn_like(x)
+        env = {
+            "USE_FLAGGEMS": "1",
+            "VLLM_FL_PREFER": "vendor",
+            "VLLM_FL_PER_OP": f"{name}=flagos|vendor",
+        }
+        with patch.dict(os.environ, env), policy_context(policy_from_env()):
+            manager = OpManager()
+            self.assertEqual(manager.get_selected_impl_id("fl_ple_gate"), "vendor.cuda")
+            self.assertEqual(
+                manager.get_selected_impl_id(name, x, logits, 4), "flagos.ihc"
+            )
+            actual = manager.call_once(name, x, logits, 4)
+            self.assertEqual(manager._called_ops[name], "flagos.ihc")
+            with patch.dict(os.environ, {"USE_FLAGGEMS": "0"}):
+                native = OpManager()
+                self.assertEqual(native.get_selected_impl_id(name), "vendor.cuda")
+                expected = native.call_once(name, x, logits, 4)
+            torch.testing.assert_close(actual, expected, atol=0.02, rtol=0.02)
+            with patch.dict(os.environ, {"VLLM_FL_FLAGOS_BLACKLIST": name}):
+                self.assertEqual(OpManager().get_selected_impl_id(name), "vendor.cuda")
+
     def test_shared_ple_gate(self):
         from vllm_fl.components import ops
         from vllm_fl.dispatch import get_default_manager, with_preference

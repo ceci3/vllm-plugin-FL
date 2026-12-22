@@ -6,7 +6,7 @@ import pytest
 
 from vllm.config import CompilationConfig, CompilationMode, CUDAGraphMode
 
-from vllm_fl.platform import PlatformFL
+from vllm_fl.hardware.legacy_platform import LegacyPlatform as PlatformFL
 
 
 def simulate_platform(monkeypatch, vendor):

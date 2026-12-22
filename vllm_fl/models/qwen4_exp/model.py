@@ -49,7 +49,6 @@ from vllm.models.qwen4_exp.nvidia.ops.cute_dsl.hc_down_silu import (
     request_hc_down_silu_warmup,
 )
 from vllm.multimodal import MULTIMODAL_REGISTRY
-from vllm.platforms import current_platform
 from vllm.tokenizers.registry import cached_tokenizer_from_config
 
 from .components import FACTORY
@@ -58,6 +57,7 @@ from .quantization import configure_bf16_weights
 from .resources import allocate_qsa_buffer, validate_qsa_buffer
 from .spec import layer_spec
 from vllm_fl.components.ihc import GatedResidual, HyperConnectionConfig
+from vllm_fl.hardware import requires_aligned_state
 from vllm_fl.resources import SharedBuffer
 
 
@@ -255,7 +255,7 @@ class Qwen4ExpModel(upstream.Qwen4ExpModel):
 class Qwen4ExpForCausalLM(upstream.Qwen4ExpForCausalLM):
     @classmethod
     def get_model_state_cls(cls):
-        if getattr(type(current_platform), "requires_aligned_ple", False):
+        if requires_aligned_state():
             from .model_state import Qwen4ExpModelStateFL
 
             return Qwen4ExpModelStateFL
@@ -339,7 +339,7 @@ class Qwen4ExpProcessingInfo(upstream.Qwen4ExpProcessingInfo):
 class Qwen4ExpForConditionalGeneration(upstream.Qwen4ExpForConditionalGeneration):
     @classmethod
     def get_model_state_cls(cls):
-        if getattr(type(current_platform), "requires_aligned_ple", False):
+        if requires_aligned_state():
             from .model_state import Qwen4ExpModelStateFL
 
             return Qwen4ExpModelStateFL

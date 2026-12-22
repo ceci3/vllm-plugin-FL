@@ -12,12 +12,12 @@ import pytest
 
 @pytest.mark.parametrize("backend,mode", [("eager", 0), ("eager", 1), ("inductor", 1)])
 def test_npu_ir_defaults_select_native_for_every_operator(monkeypatch, backend, mode):
-    source = Path(__file__).resolve().parents[2] / "vllm_fl/platform.py"
+    source = Path(__file__).resolve().parents[2] / "vllm_fl/hardware/legacy_platform.py"
     tree = ast.parse(source.read_text(encoding="utf-8"))
     platform = next(
         node
         for node in tree.body
-        if isinstance(node, ast.ClassDef) and node.name == "PlatformFL"
+        if isinstance(node, ast.ClassDef) and node.name == "LegacyPlatform"
     )
     method = next(
         node

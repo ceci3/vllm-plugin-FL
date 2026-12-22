@@ -2,8 +2,20 @@
 
 The vLLM platform plugin selects `PlatformFL` on NVIDIA and other accelerators.
 On NVIDIA it inherits vLLM's CudaPlatform and keeps the CUDA enum, native
-attention selection and graph wrapper. The default NvidiaWorkerFL initializes
+attention selection and graph wrapper. The default NativeWorkerFL initializes
 FL dispatch and FlagGems on top of the upstream GPU worker.
+
+The hardware adapter chooses the platform base before class construction.
+Compatible devices inherit upstream device initialization, model loading and
+runner selection. Explicit worker choices are preserved on this path. Devices
+requiring FL-specific runners still use the legacy adapter. The native path
+uses public module hooks for IO dumps and preserves inference mode, so
+composite operations may appear without their constituent leaf operations.
+It does not rewrite QSA kernels or patch MiniCPM-O processing classes.
+
+For mixed dispatch, set `USE_FLAGGEMS=1 VLLM_FL_PREFER=vendor` and
+`VLLM_FL_PER_OP='fl_ihc_gate_mix=flagos|vendor'`. Preference orders available
+providers. Explicit disables and allow/deny lists still restrict registration.
 
 ## Tested environment
 

@@ -108,16 +108,15 @@ class TestLayerBinding(unittest.TestCase):
         self.assertIs(linear["moe"], Qwen4ExpSparseMoeBlock)
 
     def test_qsa_override_only_changes_the_attention_class(self):
-        class CustomPlatform:
-            qwen4_qsa_cls = "example.CustomQSA"
+        import sys
 
+        custom = SimpleNamespace(Qwen4ExpQSAAttention=object())
         bound = FACTORY.bind(self.spec())
         with (
-            patch("vllm.platforms.current_platform", CustomPlatform()),
-            patch("vllm.utils.import_utils.resolve_obj_by_qualname") as resolve,
+            patch("vllm.platforms.current_platform", SimpleNamespace(vendor_name="thead")),
+            patch.dict(sys.modules, {"vllm_fl.models.qwen4_exp.thead_qsa": custom}),
         ):
-            self.assertIs(bound["qsa"].load(), resolve.return_value)
-            resolve.assert_called_once_with("example.CustomQSA")
+            self.assertIs(bound["qsa"].load(), custom.Qwen4ExpQSAAttention)
         self.assertEqual(bound["moe"].name, "moe")
 
     def test_indexed_attention_and_mega_moe(self):

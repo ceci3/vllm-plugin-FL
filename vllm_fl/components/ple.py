@@ -9,7 +9,6 @@ import torch
 from vllm.config import VllmConfig
 from vllm.models.common.ops.sequence_parallel import sp_all_gather, sp_shard
 from vllm.models.qwen4_exp.nvidia import ple_layer as upstream
-from vllm.platforms import current_platform
 from vllm.v1.attention.backend import CommonAttentionMetadata
 from vllm.v1.attention.backends.short_conv_attn import (
     PleShortConvAttentionBackend,
@@ -19,6 +18,7 @@ from vllm.v1.attention.backends.short_conv_attn import (
 from vllm.v1.kv_cache_interface import MambaSpec
 
 from . import ops
+from vllm_fl.hardware import requires_aligned_state
 
 
 class _AlignedPleMetadataBuilder(PleShortConvAttentionMetadataBuilder):
@@ -82,7 +82,7 @@ class _AlignedPleBackend(PleShortConvAttentionBackend):
 
 class PLELayerFL(upstream.Qwen4ExpPLELayer):
     def get_attn_backend(self) -> type[PleShortConvAttentionBackend]:
-        if getattr(type(current_platform), "requires_aligned_ple", False):
+        if requires_aligned_state():
             return _AlignedPleBackend
         return super().get_attn_backend()
 

@@ -262,6 +262,13 @@ class WorkerFL(WorkerBase):
         ) == "kunlunxin" and _is_hybrid_kv_model(vllm_config):
             os.environ.setdefault("USE_RESHAPE_AND_CACHE_FLASH", "1")
 
+        # Legacy devices register their own layers before shared FL defaults.
+        if not current_platform.is_cuda():
+            from vllm_fl.attention.utils import patch_mm_encoder_attention
+            from vllm_fl.ops.custom_ops import register_oot_ops
+
+            patch_mm_encoder_attention()
+            register_oot_ops()
         _initialize_fl_runtime(self.rank)
 
         # configure float32 matmul precision according to vLLM env.

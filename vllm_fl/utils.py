@@ -124,10 +124,14 @@ def get_device_control_env_var(vendor_name: str) -> str:
 
 
 def use_flaggems(default: bool = True) -> bool:
-    if os.environ.get("VLLM_FL_PREFER_ENABLED", "True").lower() not in ("true", "1"):
-        return False
     prefer_backend = os.environ.get("VLLM_FL_PREFER", "").strip()
     if prefer_backend and prefer_backend.lower() != "flagos":
+        return False
+    return _flaggems_enabled(default)
+
+
+def _flaggems_enabled(default: bool) -> bool:
+    if os.environ.get("VLLM_FL_PREFER_ENABLED", "True").lower() not in ("true", "1"):
         return False
     value = os.environ.get("USE_FLAGGEMS", None)
     if value is None:
@@ -234,9 +238,15 @@ def use_flaggems_op(op_name: str, default: bool = True) -> bool:
     Note: Whitelist and blacklist (env vars) cannot be set simultaneously.
     If whitelist is set, it completely overrides the config file blacklist.
     """
-    if not use_flaggems(default=default):
-        return False
+    return use_flaggems(default=default) and _flaggems_op_allowed(op_name)
 
+
+def can_register_flaggems_op(op_name: str) -> bool:
+    """Backend preference orders candidates in OpManager, never removes them."""
+    return _flaggems_enabled(True) and _flaggems_op_allowed(op_name)
+
+
+def _flaggems_op_allowed(op_name: str) -> bool:
     # Get whitelist/blacklist with proper priority
     whitelist, blacklist = get_flag_gems_whitelist_blacklist()
 

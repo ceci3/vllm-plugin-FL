@@ -97,9 +97,9 @@ def _ple_gate(
     norm_conv: torch.Tensor,
     eps: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    from vllm.platforms import current_platform
+    from vllm_fl.hardware import requires_aligned_state
 
-    if getattr(type(current_platform), "requires_aligned_ple", False):
+    if requires_aligned_state():
         key, value, hidden = key.contiguous(), value.contiguous(), hidden.contiguous()
     return _call(
         "fl_ple_gate", key, value, hidden, norm_key, norm_query, norm_conv, eps

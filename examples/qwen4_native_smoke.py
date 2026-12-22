@@ -25,7 +25,7 @@ def check_model(model):
     assert get_platform_name() == "nvidia"
     assert current_platform.is_cuda()
     worker = model.vllm_config.parallel_config.worker_cls
-    assert worker == "vllm_fl.worker.nvidia_worker.NvidiaWorkerFL", worker
+    assert worker == "vllm_fl.worker.native.NativeWorkerFL", worker
     print("Worker", worker)
     print("Platform", type(current_platform).__name__)
     backbone = model.model

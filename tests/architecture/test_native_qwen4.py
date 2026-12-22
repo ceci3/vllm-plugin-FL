@@ -33,9 +33,10 @@ class TestPlatformRegistration(unittest.TestCase):
             patch("vllm.platforms.current_platform") as platform,
             patch.object(vllm_fl, "_register_qwen4_exp") as register,
             patch.object(vllm_fl, "_register_flagcx_connector") as connector,
-            patch("vllm_fl.patches.minicpmo_audio.patch_minicpmo_audio_budget"),
+            patch("vllm_fl.patches.minicpmo_audio.patch_minicpmo_audio_budget") as audio,
         ):
             platform.is_cuda.return_value = True
             vllm_fl.register_model()
             register.assert_called_once_with()
             connector.assert_called_once_with()
+            audio.assert_not_called()

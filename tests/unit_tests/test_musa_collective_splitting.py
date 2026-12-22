@@ -128,7 +128,7 @@ PLATFORM_NS = {
     "logger": LOGGER,
     "__builtins__": {**vars(builtins), "__import__": platform_import},
 }
-platform_class = node(SOURCE / "vllm_fl/platform.py", "PlatformFL")
+platform_class = node(SOURCE / "vllm_fl/hardware/legacy_platform.py", "LegacyPlatform")
 execute(
     [
         ast.ClassDef(
@@ -168,6 +168,8 @@ def fixture(
     **passes,
 ):
     config = ConfigContract()
+    config.cudagraph_copy_inputs = False
+    config.encoder_cudagraph_max_token_budget = None
     config.decoder_replay_cudagraph_capture_sizes = []
     config.mode = Mode.VLLM_COMPILE if compile_mode is None else compile_mode
     config.cudagraph_mode = GraphMode.PIECEWISE if graph_mode is None else graph_mode

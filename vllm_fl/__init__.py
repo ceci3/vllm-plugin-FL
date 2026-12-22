@@ -408,13 +408,6 @@ def register_model():
         # The native CUDA path preserves packed GDN beta precision.
         _register_gdn_packed_decode_patch()
 
-    if vendor_name == "nvidia":
-        from vllm_fl.patches.minicpmo_audio import patch_minicpmo_audio_budget
-
-        # General plugins run before encoder budgets are built in the engine
-        # frontend and spawned workers, for both upstream model runners.
-        patch_minicpmo_audio_budget()
-
     if vendor_name in ("nvidia", "thead"):
         _register_qwen4_exp()
 

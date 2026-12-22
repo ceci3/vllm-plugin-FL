@@ -475,10 +475,10 @@ class PolicyManager:
 
         # Per-op order: env var > op_config > platform config
         op_config = get_op_config()
-        if op_config:
-            per_op_order = self._parse_op_config(op_config)
-        elif env_per_op_str:
+        if env_per_op_str:
             per_op_order = self._parse_per_op(env_per_op_str)
+        elif op_config:
+            per_op_order = self._parse_op_config(op_config)
         elif platform_policy and platform_policy.per_op_order:
             per_op_order = platform_policy.per_op_order_dict
         else:

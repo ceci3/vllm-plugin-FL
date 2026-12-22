@@ -60,7 +60,7 @@ def test_txda_registration_defaults_to_fl_runner_and_preserves_explicit_choice(
         "_patch_flash_attn_import",
         "_get_op_config",
     ):
-        namespace[name] = lambda: None
+        namespace[name] = lambda *args: None
     register = _load_function("vllm_fl/__init__.py", "register", namespace)
 
     assert register() == "vllm_fl.platform.PlatformFL"
@@ -99,10 +99,10 @@ def configure_platform(monkeypatch):
     monkeypatch.setitem(sys.modules, "vllm.config", config_module)
     monkeypatch.setitem(sys.modules, "vllm.config.compilation", compilation_module)
     return _load_function(
-        "vllm_fl/platform.py",
+        "vllm_fl/hardware/legacy_platform.py",
         "check_and_update_config",
         {"logger": Mock(), "os": os},
-        class_name="PlatformFL",
+        class_name="LegacyPlatform",
     )
 
 
@@ -226,7 +226,7 @@ def test_txda_eager_preserves_launch_environment(
 )
 def test_txda_reports_no_static_graph_support(device, vendor, expected):
     method = _load_function(
-        "vllm_fl/platform.py", "support_static_graph_mode", {}, class_name="PlatformFL"
+        "vllm_fl/hardware/legacy_platform.py", "support_static_graph_mode", {}, class_name="LegacyPlatform"
     )
     assert method(SimpleNamespace(device_type=device, vendor_name=vendor)) is expected
 
@@ -346,7 +346,7 @@ def test_txda_visibility_and_runtime_device_mapping(monkeypatch):
 
 
 def test_txda_uses_tccl_without_affecting_cuda():
-    source = _ROOT / "vllm_fl/platform.py"
+    source = _ROOT / "vllm_fl/hardware/legacy_platform.py"
     node = next(
         node
         for node in ast.parse(source.read_text(encoding="utf-8")).body
@@ -488,10 +488,10 @@ def test_txda_collectives_use_opaque_ops_without_changing_other_platforms(
     device_type, vendor_name, expected
 ):
     use_custom_ops = _load_function(
-        "vllm_fl/platform.py",
+        "vllm_fl/hardware/legacy_platform.py",
         "use_custom_op_collectives",
         {},
-        class_name="PlatformFL",
+        class_name="LegacyPlatform",
     )
     platform = SimpleNamespace(
         device_type=device_type, vendor_name=vendor_name, dist_backend=""

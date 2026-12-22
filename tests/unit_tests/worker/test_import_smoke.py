@@ -16,8 +16,8 @@
 
 These tests exist to catch broken top-level imports that the rest of the
 unit-test suite (and the CI stack check) never exercise. The CI stack
-check only imports ``vllm_fl.worker.nvidia_worker.NvidiaWorkerFL``, which
-uses lazy method patching and never imports ``model_runner`` at module
+check only imports ``vllm_fl.worker.native.NativeWorkerFL``, which
+delegates to upstream and never imports ``model_runner`` at module
 level. When the v2 model runner is the default (as on vLLM 0.32.0 with
 Triton present), ``vllm_fl.worker.model_runner`` is never imported in any
 CI job, so a stale top-level ``import`` of a removed upstream symbol would

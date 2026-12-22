@@ -4,7 +4,7 @@
 FlagGems backend operator registrations.
 
 This module registers all DEFAULT (FlagGems) implementations.
-Only impls for which use_flaggems_op(op_name) is True are passed to the registry.
+Only impls for which can_register_flaggems_op(op_name) is True are passed to the registry.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from __future__ import annotations
 from vllm.logger import init_logger
 
 from vllm_fl.dispatch.types import BackendImplKind, BackendPriority, OpImpl
-from vllm_fl.utils import use_flaggems_op
+from vllm_fl.utils import can_register_flaggems_op
 
 logger = init_logger(__name__)
 
@@ -209,5 +209,5 @@ def register_builtins(registry) -> None:
         )
     )
 
-    filtered = [impl for impl in impls if use_flaggems_op(impl.op_name)]
+    filtered = [impl for impl in impls if can_register_flaggems_op(impl.op_name)]
     registry.register_many(filtered)

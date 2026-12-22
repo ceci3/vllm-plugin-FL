@@ -19,12 +19,12 @@ def _gqa():
 
 
 def _qsa():
-    from vllm.platforms import current_platform
-    from vllm.utils.import_utils import resolve_obj_by_qualname
+    from vllm_fl.hardware import requires_aligned_state
 
-    override = getattr(type(current_platform), "qwen4_qsa_cls", None)
-    if override:
-        return resolve_obj_by_qualname(override)
+    if requires_aligned_state():
+        from .thead_qsa import Qwen4ExpQSAAttention
+
+        return Qwen4ExpQSAAttention
     from vllm_fl.components.qsa import QSAFL
 
     return QSAFL

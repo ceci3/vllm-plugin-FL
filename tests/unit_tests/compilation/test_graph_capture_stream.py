@@ -290,14 +290,14 @@ def contract():
         ),
         namespace,
     )
-    platform_source = source.parents[1] / "platform.py"
+    platform_source = source.parents[1] / "hardware/legacy_platform.py"
     platform_module = ast.parse(
         platform_source.read_text(encoding="utf-8"), filename=str(platform_source)
     )
     platform_class = next(
         n
         for n in platform_module.body
-        if isinstance(n, ast.ClassDef) and n.name == "PlatformFL"
+        if isinstance(n, ast.ClassDef) and n.name == "LegacyPlatform"
     )
     selector = next(
         n

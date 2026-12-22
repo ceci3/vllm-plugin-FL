@@ -94,8 +94,8 @@ class Backend(enum.Enum):
 @pytest.mark.parametrize("available", [False, True])
 def test_supported_vision_backends_preserve_rocm_delegation(monkeypatch, available):
     platform = definition(
-        "vllm_fl/platform.py",
-        "PlatformFL",
+        "vllm_fl/hardware/legacy_platform.py",
+        "LegacyPlatform",
         {
             "AttentionBackendEnum": Backend,
             "logger": SimpleNamespace(warning=lambda *a: None),
@@ -126,8 +126,8 @@ def test_vision_selection_rejects_before_patching(monkeypatch):
         patch_mm_encoder_attention=lambda: installs.append(1),
     )
     platform = definition(
-        "vllm_fl/platform.py",
-        "PlatformFL",
+        "vllm_fl/hardware/legacy_platform.py",
+        "LegacyPlatform",
         {
             "AttentionBackendEnum": Backend,
             "logger": SimpleNamespace(info_once=lambda *a: None),

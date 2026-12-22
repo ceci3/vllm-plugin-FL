@@ -9,7 +9,7 @@ import pytest
 
 def test_amd_sparse_mla_rejected_before_dispatch(monkeypatch):
     from vllm_fl import dispatch
-    from vllm_fl.platform import PlatformFL
+    from vllm_fl.hardware.legacy_platform import LegacyPlatform as PlatformFL
 
     monkeypatch.setattr(PlatformFL, "vendor_name", "amd")
 
@@ -98,7 +98,7 @@ def test_accelerator_defaults_to_fl_runner(monkeypatch, vendor, requested, expec
         monkeypatch.setenv("VLLM_USE_V2_MODEL_RUNNER", requested)
     monkeypatch.setattr(vllm_fl, "_arm_cpu_platform", lambda: None)
     monkeypatch.setattr(vllm_fl, "_init_vendor_device", lambda: None)
-    monkeypatch.setattr(vllm_fl, "_patch_custom_ops", lambda: None)
+    monkeypatch.setattr(vllm_fl, "_patch_custom_ops", lambda vendor: None)
     monkeypatch.setattr(vllm_fl, "_patch_flash_attn_import", lambda: None)
     monkeypatch.setattr(vllm_fl, "_get_op_config", lambda: None)
     monkeypatch.setattr(
@@ -125,7 +125,7 @@ def test_accelerator_rejects_explicit_upstream_v2_runner(
 ):
     from types import SimpleNamespace
 
-    from vllm_fl.platform import PlatformFL
+    from vllm_fl.hardware.legacy_platform import LegacyPlatform as PlatformFL
 
     monkeypatch.setattr(PlatformFL, "device_type", device_type)
     monkeypatch.setattr(PlatformFL, "vendor_name", vendor)
@@ -138,7 +138,7 @@ def test_musa_accepts_fl_runner_for_single_and_multiple_devices(monkeypatch, tp)
     from vllm.config import CUDAGraphMode
     from vllm.config.compilation import CompilationMode
 
-    from vllm_fl.platform import PlatformFL
+    from vllm_fl.hardware.legacy_platform import LegacyPlatform as PlatformFL
 
     monkeypatch.setattr(PlatformFL, "device_type", "musa")
     monkeypatch.setattr(PlatformFL, "vendor_name", "mthreads")
@@ -165,14 +165,19 @@ def test_enflame_rejects_v2_only_features_with_v1_override(
 ):
     from types import SimpleNamespace
 
-    from vllm.config import VllmConfig
+    from vllm_fl.hardware.legacy_platform import LegacyPlatform as PlatformFL
 
-    from vllm_fl.platform import PlatformFL
-
+    # Exercise the legacy runner contract even on wheels without its V2 toggle.
     class FeatureConfig(SimpleNamespace):
-        use_v2_model_runner = VllmConfig.use_v2_model_runner
-        _dflash_needs_multi_kv_group = VllmConfig._dflash_needs_multi_kv_group
-        _is_dflash_candidate_draft = VllmConfig._is_dflash_candidate_draft
+        use_v2_model_runner = False
+
+        def _dflash_needs_multi_kv_group(self):
+            draft = self.speculative_config.draft_model_config
+            return len(set(draft.hf_config.layer_types)) > 1
+
+        def _is_dflash_candidate_draft(self):
+            draft = self.speculative_config.draft_model_config
+            return bool(draft.architectures)
 
     monkeypatch.setenv("VLLM_USE_V2_MODEL_RUNNER", "0")
     monkeypatch.setattr(PlatformFL, "device_type", "gcu")
@@ -216,7 +221,7 @@ def test_enflame_rejects_only_hybrid_speculative_align_cache(
 ):
     from types import SimpleNamespace
 
-    from vllm_fl.platform import PlatformFL
+    from vllm_fl.hardware.legacy_platform import LegacyPlatform as PlatformFL
 
     monkeypatch.setattr(PlatformFL, "vendor_name", vendor)
     monkeypatch.setattr(
@@ -262,7 +267,7 @@ def test_enflame_rejects_only_hybrid_speculative_align_cache(
 def test_ascend_preserves_full_decode_graphs(monkeypatch, use_v2):
     from vllm.config import CUDAGraphMode
 
-    from vllm_fl.platform import PlatformFL
+    from vllm_fl.hardware.legacy_platform import LegacyPlatform as PlatformFL
 
     monkeypatch.setattr(PlatformFL, "device_type", "npu")
     monkeypatch.setattr(PlatformFL, "vendor_name", "ascend")
@@ -286,7 +291,7 @@ def test_ascend_preserves_full_decode_graphs(monkeypatch, use_v2):
 
 
 def test_ascend_rejects_inductor_backend(monkeypatch):
-    from vllm_fl.platform import PlatformFL
+    from vllm_fl.hardware.legacy_platform import LegacyPlatform as PlatformFL
 
     monkeypatch.setattr(PlatformFL, "device_type", "npu")
     monkeypatch.setattr(PlatformFL, "vendor_name", "ascend")
@@ -300,7 +305,7 @@ def test_ascend_eager_mode_accepts_inductor_backend(monkeypatch):
     from vllm.config import CUDAGraphMode
     from vllm.config.compilation import CompilationMode
 
-    from vllm_fl.platform import PlatformFL
+    from vllm_fl.hardware.legacy_platform import LegacyPlatform as PlatformFL
 
     monkeypatch.setattr(PlatformFL, "device_type", "npu")
     monkeypatch.setattr(PlatformFL, "vendor_name", "ascend")
@@ -325,7 +330,7 @@ def test_ascend_eager_mode_accepts_inductor_backend(monkeypatch):
 def test_iluvatar_keeps_vendor_graph_config(monkeypatch, requested, use_v2):
     import os
 
-    from vllm_fl.platform import PlatformFL
+    from vllm_fl.hardware.legacy_platform import LegacyPlatform as PlatformFL
 
     monkeypatch.setattr(PlatformFL, "vendor_name", "iluvatar")
     monkeypatch.setattr(PlatformFL, "device_type", "cuda")
@@ -352,7 +357,7 @@ def test_iluvatar_keeps_vendor_graph_config(monkeypatch, requested, use_v2):
 def test_ascend_revalidates_parallelism_after_glm_dense_fallback(monkeypatch):
     from types import SimpleNamespace
 
-    from vllm_fl.platform import PlatformFL
+    from vllm_fl.hardware.legacy_platform import LegacyPlatform as PlatformFL
 
     monkeypatch.setattr(PlatformFL, "device_type", "npu")
     monkeypatch.setattr(PlatformFL, "vendor_name", "ascend")
@@ -398,7 +403,7 @@ def test_ascend_revalidates_parallelism_after_glm_dense_fallback(monkeypatch):
 
 
 def test_ascend_advertises_piecewise_static_graph_support(monkeypatch):
-    from vllm_fl.platform import PlatformFL
+    from vllm_fl.hardware.legacy_platform import LegacyPlatform as PlatformFL
 
     monkeypatch.setattr(PlatformFL, "device_type", "npu")
     monkeypatch.setattr(PlatformFL, "vendor_name", "ascend")
@@ -411,11 +416,11 @@ def test_ascend_advertises_piecewise_static_graph_support(monkeypatch):
 def test_ascend_forces_breakable_graph_off(monkeypatch, existing):
     import os
 
-    from vllm_fl.platform import PlatformFL
+    from vllm_fl.hardware.legacy_platform import LegacyPlatform as PlatformFL
 
     monkeypatch.setattr(PlatformFL, "device_name", "npu")
     monkeypatch.setattr(PlatformFL, "vendor_name", "ascend")
-    monkeypatch.setattr("vllm_fl.platform.importlib.import_module", lambda _: None)
+    monkeypatch.setattr("vllm_fl.hardware.legacy_platform.importlib.import_module", lambda _: None)
     if existing is None:
         monkeypatch.delenv("VLLM_USE_BREAKABLE_CUDAGRAPH", raising=False)
     else:
@@ -440,7 +445,7 @@ def test_register_preserves_upstream_runner_selection(monkeypatch, vendor, reque
         monkeypatch.setenv("VLLM_USE_V2_MODEL_RUNNER", requested)
     monkeypatch.setattr(vllm_fl, "_arm_cpu_platform", lambda: None)
     monkeypatch.setattr(vllm_fl, "_init_vendor_device", lambda: None)
-    monkeypatch.setattr(vllm_fl, "_patch_custom_ops", lambda: None)
+    monkeypatch.setattr(vllm_fl, "_patch_custom_ops", lambda vendor: None)
     monkeypatch.setattr(vllm_fl, "_patch_flash_attn_import", lambda: None)
     monkeypatch.setattr(vllm_fl, "_get_op_config", lambda: None)
     monkeypatch.setattr(
@@ -460,7 +465,7 @@ def test_register_preserves_explicit_v1_request(monkeypatch):
     import vllm_fl.utils
 
     monkeypatch.setenv("VLLM_USE_V2_MODEL_RUNNER", "0")
-    monkeypatch.setattr(vllm_fl, "_patch_custom_ops", lambda: None)
+    monkeypatch.setattr(vllm_fl, "_patch_custom_ops", lambda vendor: None)
     monkeypatch.setattr(vllm_fl, "_patch_flash_attn_import", lambda: None)
     monkeypatch.setattr(vllm_fl, "_get_op_config", lambda: None)
     monkeypatch.setattr(
@@ -502,8 +507,8 @@ def test_ir_defaults_follow_kernel_availability(
 ):
     from vllm.config.compilation import CompilationMode
 
-    import vllm_fl.platform as platform_module
-    from vllm_fl.platform import PlatformFL
+    import vllm_fl.hardware.legacy_platform as platform_module
+    from vllm_fl.hardware.legacy_platform import LegacyPlatform as PlatformFL
 
     monkeypatch.setattr(
         platform_module, "_vllm_c_available", lambda: cuda_kernels_available
@@ -525,7 +530,7 @@ def test_ascend_allows_layer_only_vllm_config(monkeypatch):
     from vllm.config import CompilationMode, CUDAGraphMode, DeviceConfig, VllmConfig
     from vllm.platforms import current_platform
 
-    from vllm_fl.platform import PlatformFL
+    from vllm_fl.hardware.legacy_platform import LegacyPlatform as PlatformFL
 
     # Match Ascend registration even when the host CI image selects V2.
     monkeypatch.setenv("VLLM_USE_V2_MODEL_RUNNER", "0")
@@ -535,7 +540,8 @@ def test_ascend_allows_layer_only_vllm_config(monkeypatch):
         current_platform, "check_and_update_config", PlatformFL.check_and_update_config
     )
     config = VllmConfig(device_config=DeviceConfig(device="cpu"))
-    assert config.use_v2_model_runner is False
+    if hasattr(config, "use_v2_model_runner"):
+        assert config.use_v2_model_runner is False
     assert config.model_config is None
     assert config.compilation_config.mode is CompilationMode.NONE
     assert config.compilation_config.cudagraph_mode is CUDAGraphMode.NONE
