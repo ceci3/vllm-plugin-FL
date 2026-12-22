@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """GDN provider eligibility and calling conventions."""
 
-from functools import partial
-
+import flaggems_vllm as gems
 import torch
 
-from .component_ops import _flagos
 
-
-def _supports_chunk(native, *args, **kwargs):
+def supports_chunk(native, *args, **kwargs):
+    if not callable(getattr(gems, "chunk_gated_delta_rule_fwd", None)):
+        return False
     # The packed FlagGems kernel builds chunk indices dynamically. Preserve
     # native execution during capture and for specialized output contracts.
     if args or "q" not in kwargs:
@@ -26,7 +25,7 @@ def _supports_chunk(native, *args, **kwargs):
     )
 
 
-def _chunk(kernel, native, **kwargs):
+def chunk(native, **kwargs):
     from vllm.triton_utils.allocation import set_triton_allocator
 
     q = kwargs["q"]
@@ -35,7 +34,7 @@ def _chunk(kernel, native, **kwargs):
     state = kwargs["initial_state"]
     # vLLM stores [V, K], FlagGems stores [K, V]. Use the low-level FLA
     # entry to retain FP32 gates and recurrent state, including mixed batches.
-    _, out, _, last, *_ = kernel(
+    _, out, _, last, *_ = gems.chunk_gated_delta_rule_fwd(
         q=q,
         k=kwargs["k"],
         v=kwargs["v"],
@@ -50,7 +49,9 @@ def _chunk(kernel, native, **kwargs):
     return out, None if last is None else last.transpose(-1, -2).contiguous()
 
 
-def _supports_conv(x, weight, bias, *args, **kwargs):
+def supports_conv(x, weight, bias, *args, **kwargs):
+    if not callable(getattr(gems, "causal_conv1d_fn", None)):
+        return False
     slots = kwargs.get("cache_indices")
     return (
         not args
@@ -61,7 +62,9 @@ def _supports_conv(x, weight, bias, *args, **kwargs):
     )
 
 
-def _supports_update(x, state, weight, bias, activation, *args, **kwargs):
+def supports_update(x, state, weight, bias, activation, *args, **kwargs):
+    if not callable(getattr(gems, "causal_conv1d_update", None)):
+        return False
     slots = kwargs.get("conv_state_indices")
     return (
         not args
@@ -77,38 +80,16 @@ def _supports_update(x, state, weight, bias, activation, *args, **kwargs):
     )
 
 
-def _conv(kernel, *args, **kwargs):
+def conv(*args, **kwargs):
     from vllm.v1.attention.backends.utils import NULL_BLOCK_ID
 
     kwargs.setdefault("null_block_id", NULL_BLOCK_ID)
-    return kernel(*args, **kwargs)
+    return gems.causal_conv1d_fn(*args, **kwargs)
 
 
-def _update(kernel, *args, **kwargs):
-    # The vLLM update contract writes the packed input in place.
-    return args[0].copy_(_conv(kernel, *args, **kwargs))
+def update(x, *args, **kwargs):
+    from vllm.v1.attention.backends.utils import NULL_BLOCK_ID
 
-
-def _native(name, *args, **kwargs):
-    if name == "chunk_gated_delta_rule":
-        native, *inputs = args
-        return native(*inputs, **kwargs)
-    from vllm.model_executor.layers.mamba.ops import causal_conv1d
-
-    return getattr(causal_conv1d, name)(*args, **kwargs)
-
-
-def providers():
-    gems = "flaggems_vllm"
-    for name, optimized in (
-        (
-            "chunk_gated_delta_rule",
-            _flagos(gems, "chunk_gated_delta_rule_fwd", _supports_chunk, _chunk),
-        ),
-        ("causal_conv1d_fn", _flagos(gems, "causal_conv1d_fn", _supports_conv, _conv)),
-        (
-            "causal_conv1d_update",
-            _flagos(gems, "causal_conv1d_update", _supports_update, _update),
-        ),
-    ):
-        yield f"fl_gdn_{name}", partial(_native, name), optimized
+    kwargs.setdefault("null_block_id", NULL_BLOCK_ID)
+    # vLLM expects the packed input to be updated in place.
+    return x.copy_(gems.causal_conv1d_update(x, *args, **kwargs))

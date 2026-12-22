@@ -8,20 +8,8 @@ This module registers all VENDOR (CUDA) implementations.
 
 from __future__ import annotations
 
-import functools
-
+from vllm_fl.dispatch.backends.upstream import COMPONENT_OPS
 from vllm_fl.dispatch.types import BackendImplKind, BackendPriority, OpImpl
-
-
-def _bind_is_available(fn, is_available_fn):
-    """Wrap a function and bind _is_available attribute for OpImpl.is_available() check."""
-
-    @functools.wraps(fn)
-    def wrapper(*args, **kwargs):
-        return fn(*args, **kwargs)
-
-    wrapper._is_available = is_available_fn
-    return wrapper
 
 
 def register_builtins(registry) -> None:
@@ -32,7 +20,6 @@ def register_builtins(registry) -> None:
         registry: Registry to register into
     """
     from .cuda import CudaBackend
-    from vllm_fl.dispatch.component_ops import providers
 
     backend = CudaBackend()
     is_avail = backend.is_available
@@ -43,7 +30,8 @@ def register_builtins(registry) -> None:
             op_name="silu_and_mul",
             impl_id="vendor.cuda",
             kind=BackendImplKind.VENDOR,
-            fn=_bind_is_available(backend.silu_and_mul, is_avail),
+            fn=backend.silu_and_mul,
+            available=is_avail,
             vendor="cuda",
             priority=BackendPriority.VENDOR,
         ),
@@ -51,7 +39,8 @@ def register_builtins(registry) -> None:
             op_name="gelu_and_mul",
             impl_id="vendor.cuda",
             kind=BackendImplKind.VENDOR,
-            fn=_bind_is_available(backend.gelu_and_mul, is_avail),
+            fn=backend.gelu_and_mul,
+            available=is_avail,
             vendor="cuda",
             priority=BackendPriority.VENDOR,
         ),
@@ -60,7 +49,8 @@ def register_builtins(registry) -> None:
             op_name="rms_norm",
             impl_id="vendor.cuda",
             kind=BackendImplKind.VENDOR,
-            fn=_bind_is_available(backend.rms_norm, is_avail),
+            fn=backend.rms_norm,
+            available=is_avail,
             vendor="cuda",
             priority=BackendPriority.VENDOR,
         ),
@@ -69,7 +59,8 @@ def register_builtins(registry) -> None:
             op_name="rotary_embedding",
             impl_id="vendor.cuda",
             kind=BackendImplKind.VENDOR,
-            fn=_bind_is_available(backend.rotary_embedding, is_avail),
+            fn=backend.rotary_embedding,
+            available=is_avail,
             vendor="cuda",
             priority=BackendPriority.VENDOR,
         ),
@@ -78,7 +69,8 @@ def register_builtins(registry) -> None:
             op_name="attention_backend",
             impl_id="vendor.cuda",
             kind=BackendImplKind.VENDOR,
-            fn=_bind_is_available(backend.attention_backend, is_avail),
+            fn=backend.attention_backend,
+            available=is_avail,
             vendor="cuda",
             priority=BackendPriority.VENDOR,
         ),
@@ -87,7 +79,8 @@ def register_builtins(registry) -> None:
             op_name="moe_align_block_size",
             impl_id="vendor.cuda",
             kind=BackendImplKind.VENDOR,
-            fn=_bind_is_available(backend.moe_align_block_size, is_avail),
+            fn=backend.moe_align_block_size,
+            available=is_avail,
             vendor="cuda",
             priority=BackendPriority.VENDOR,
         ),
@@ -96,7 +89,8 @@ def register_builtins(registry) -> None:
             op_name="moe_sum",
             impl_id="vendor.cuda",
             kind=BackendImplKind.VENDOR,
-            fn=_bind_is_available(backend.moe_sum, is_avail),
+            fn=backend.moe_sum,
+            available=is_avail,
             vendor="cuda",
             priority=BackendPriority.VENDOR,
         ),
@@ -105,7 +99,8 @@ def register_builtins(registry) -> None:
             op_name="topk_softmax",
             impl_id="vendor.cuda",
             kind=BackendImplKind.VENDOR,
-            fn=_bind_is_available(backend.topk_softmax, is_avail),
+            fn=backend.topk_softmax,
+            available=is_avail,
             vendor="cuda",
             priority=BackendPriority.VENDOR,
         ),
@@ -114,7 +109,8 @@ def register_builtins(registry) -> None:
             op_name="invoke_fused_moe_triton_kernel",
             impl_id="vendor.cuda",
             kind=BackendImplKind.VENDOR,
-            fn=_bind_is_available(backend.invoke_fused_moe_triton_kernel, is_avail),
+            fn=backend.invoke_fused_moe_triton_kernel,
+            available=is_avail,
             vendor="cuda",
             priority=BackendPriority.VENDOR,
         ),
@@ -123,7 +119,8 @@ def register_builtins(registry) -> None:
             op_name="grouped_topk",
             impl_id="vendor.cuda",
             kind=BackendImplKind.VENDOR,
-            fn=_bind_is_available(backend.grouped_topk, is_avail),
+            fn=backend.grouped_topk,
+            available=is_avail,
             vendor="cuda",
             priority=BackendPriority.VENDOR,
         ),
@@ -134,10 +131,11 @@ def register_builtins(registry) -> None:
             op_name=op,
             impl_id="vendor.cuda",
             kind=BackendImplKind.VENDOR,
-            fn=_bind_is_available(native, is_avail),
+            fn=native,
+            available=is_avail,
             vendor="cuda",
             priority=BackendPriority.VENDOR,
         )
-        for op, native, _, _ in providers()
+        for op, native in COMPONENT_OPS.items()
     )
     registry.register_many(impls)

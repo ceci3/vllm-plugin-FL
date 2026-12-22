@@ -8,20 +8,13 @@ This module registers all REFERENCE (PyTorch) implementations.
 
 from __future__ import annotations
 
-import functools
-
+from vllm_fl.dispatch.backends.upstream import COMPONENT_OPS
 from vllm_fl.dispatch.types import BackendImplKind, BackendPriority, OpImpl
 
 
-def _bind_is_available(fn, is_available_fn):
-    """Wrap a function and bind _is_available attribute for OpImpl.is_available() check."""
-
-    @functools.wraps(fn)
-    def wrapper(*args, **kwargs):
-        return fn(*args, **kwargs)
-
-    wrapper._is_available = is_available_fn
-    return wrapper
+def _supports_moe(*args, **kw):
+    # Padding masks and expert maps require the native MoE ABI.
+    return "is_padding" not in kw and "expert_map" not in kw
 
 
 def _reference_w8a8_moe_experts(*, activation, global_num_experts, **kwargs):
@@ -35,7 +28,9 @@ def _reference_w8a8_moe_experts(*, activation, global_num_experts, **kwargs):
     return _native_w8a8_fused_experts(**kwargs)
 
 
-def _reference_qsa_prepare(attn, projected_qk, positions, qkv, main_slots, raw, compressed):
+def _reference_qsa_prepare(
+    attn, projected_qk, positions, qkv, main_slots, raw, compressed
+):
     return attn.prepare_unfused(projected_qk, positions, qkv, raw, compressed)
 
 
@@ -51,9 +46,7 @@ def register_builtins(registry) -> None:
     backend = ReferenceBackend()
     is_avail = backend.is_available
 
-    # ReferenceBackend implements only part of the dispatch surface on some
-    # vLLM 0.24 builds. One absent optional MoE helper must not prevent all
-    # available PyTorch fallbacks from registering.
+    # An absent optional helper must not disable unrelated fallbacks.
     op_names = (
         "dynamic_per_token_quant_int8",
         "silu_and_mul",
@@ -85,10 +78,11 @@ def register_builtins(registry) -> None:
                 op_name=op_name,
                 impl_id="reference.torch",
                 kind=BackendImplKind.REFERENCE,
-                fn=_bind_is_available(fn, is_avail),
-                # Padding masks and expert maps require the native MoE ABI.
-                supports=(lambda *args, **kw: "is_padding" not in kw and "expert_map" not in kw)
-                if op_name in ("topk_softmax", "moe_sum") else None,
+                fn=fn,
+                available=is_avail,
+                supports=_supports_moe
+                if op_name in ("topk_softmax", "moe_sum")
+                else None,
                 vendor=None,
                 priority=BackendPriority.REFERENCE,
             )
@@ -99,10 +93,21 @@ def register_builtins(registry) -> None:
             op_name="w8a8_moe_experts",
             impl_id="reference.torch",
             kind=BackendImplKind.REFERENCE,
-            fn=_bind_is_available(_reference_w8a8_moe_experts, is_avail),
+            fn=_reference_w8a8_moe_experts,
+            available=is_avail,
             vendor=None,
             priority=BackendPriority.REFERENCE,
         )
     )
 
+    impls.extend(
+        OpImpl(
+            op,
+            "upstream.vllm",
+            BackendImplKind.REFERENCE,
+            fn,
+            priority=BackendPriority.REFERENCE,
+        )
+        for op, fn in COMPONENT_OPS.items()
+    )
     registry.register_many(impls)

@@ -13,8 +13,8 @@ import importlib
 import os
 
 from .config import get_vendor_device_map
-from .registry import OpRegistry
 from .logger_manager import get_logger
+from .registry import OpRegistry
 
 logger = get_logger()
 
@@ -50,6 +50,7 @@ def _get_current_vendor_backend_dirs(available_vendor_dirs: set[str]) -> set[str
     """Detect current platform vendor name and return its backend directory."""
     try:
         from vllm.platforms import current_platform
+
         from vllm_fl.hardware import platform_vendor
 
         vendor_name = platform_vendor(current_platform)
@@ -135,13 +136,11 @@ def register_builtins(registry: OpRegistry) -> None:
     Args:
         registry: Registry to register into
     """
-    from . import component_ops
-
-    component_ops.register_builtins(registry)
-
     # Register FlagGems (DEFAULT) implementations
     try:
-        from .backends.flaggems.register_ops import register_builtins as register_flaggems
+        from .backends.flaggems.register_ops import (
+            register_builtins as register_flaggems,
+        )
 
         register_flaggems(registry)
         logger.debug("Registered FlagGems operators")
@@ -150,7 +149,9 @@ def register_builtins(registry: OpRegistry) -> None:
 
     # Register PyTorch (REFERENCE) implementations
     try:
-        from .backends.reference.register_ops import register_builtins as register_reference
+        from .backends.reference.register_ops import (
+            register_builtins as register_reference,
+        )
 
         register_reference(registry)
         logger.debug("Registered Reference operators")

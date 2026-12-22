@@ -79,6 +79,23 @@ class TestOpImpl:
         )
         assert impl.is_available() is True
 
+    def test_backend_availability_is_per_registration(self):
+        def kernel(x):
+            return x
+
+        enabled = False
+
+        def available():
+            return enabled
+
+        vendor = OpImpl("op", "cuda", BackendImplKind.VENDOR, kernel,
+                        vendor="cuda", available=available)
+        reference = OpImpl("op", "native", BackendImplKind.REFERENCE, kernel)
+        assert not vendor.is_available()
+        assert reference.is_available()
+        enabled = True
+        assert vendor.is_available()
+
     def test_is_available_with_checker(self):
         def fn(x):
             return x

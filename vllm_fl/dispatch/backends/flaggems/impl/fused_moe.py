@@ -77,6 +77,18 @@ def _legacy_topk(kernel):
     return False
 
 
+def supports_topk_softmax(weights, ids, rows, logits, renormalize=False, **kw):
+    import flaggems_vllm as gems
+
+    return (
+        not kw
+        and weights.shape[1] <= 32
+        and logits.shape[1] <= 1024
+        and logits.is_contiguous()
+        and callable(getattr(gems, "topk_softmax", None))
+    )
+
+
 def topk_softmax_flaggems(
     topk_weights, topk_indices, token_expert_indices, gating_output, renormalize=False
 ):
@@ -170,6 +182,12 @@ def grouped_topk_flaggems(
         bias,
         scoring_func,
     )
+
+
+def supports_moe_sum(inp, out, **kw):
+    import flaggems_vllm as gems
+
+    return not kw and callable(getattr(gems, "moe_sum", None))
 
 
 def moe_sum_flaggems(inp, out):

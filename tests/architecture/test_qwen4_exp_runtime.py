@@ -3,7 +3,6 @@
 
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import torch
 
@@ -45,15 +44,14 @@ class TestQSAStorage(unittest.TestCase):
 
 class TestOpSelection(unittest.TestCase):
     def test_policy_changes_provider_without_rebinding_layers(self):
-        from vllm_fl.dispatch import OpManager, component_ops, with_preference
+        from vllm_fl.dispatch import OpManager, with_preference
+        from vllm_fl.utils import use_flaggems_op
 
         manager = OpManager()
         name = "fl_ihc_gate_mix"
-        with (
-            patch("vllm_fl.dispatch.builtin_ops.register_builtins", component_ops.register_builtins),
-            patch.object(component_ops, "find_spec", return_value=object()),
-            with_preference("flagos"),
-        ):
+        if not use_flaggems_op(name):
+            self.skipTest("FlagGems disabled for iHC")
+        with with_preference("flagos"):
             self.assertEqual(manager.get_selected_impl_id(name), "flagos.ihc")
             with with_preference("reference"):
                 self.assertEqual(manager.get_selected_impl_id(name), "upstream.vllm")

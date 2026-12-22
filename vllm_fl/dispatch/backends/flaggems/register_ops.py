@@ -9,25 +9,12 @@ Only impls for which use_flaggems_op(op_name) is True are passed to the registry
 
 from __future__ import annotations
 
-import functools
-
 from vllm.logger import init_logger
 
 from vllm_fl.dispatch.types import BackendImplKind, BackendPriority, OpImpl
 from vllm_fl.utils import use_flaggems_op
 
 logger = init_logger(__name__)
-
-
-def _bind_is_available(fn, is_available_fn):
-    """Wrap a function and bind _is_available attribute for OpImpl.is_available() check."""
-
-    @functools.wraps(fn)
-    def wrapper(*args, **kwargs):
-        return fn(*args, **kwargs)
-
-    wrapper._is_available = is_available_fn
-    return wrapper
 
 
 def register_builtins(registry) -> None:
@@ -48,6 +35,7 @@ def register_builtins(registry) -> None:
 
     backend = FlagGemsBackend()
     is_avail = backend.is_available
+    from .impl import fused_moe, gdn, ihc, ple, qsa
     from .impl.w8a8_moe import w8a8_moe_experts
 
     impls = [
@@ -56,10 +44,8 @@ def register_builtins(registry) -> None:
             op_name="dynamic_per_token_quant_int8",
             impl_id="default.flagos",
             kind=BackendImplKind.DEFAULT,
-            fn=_bind_is_available(
-                backend.dynamic_per_token_quant_int8,
-                is_avail,
-            ),
+            fn=backend.dynamic_per_token_quant_int8,
+            available=is_avail,
             vendor=None,
             priority=BackendPriority.DEFAULT + 10,
         ),
@@ -67,10 +53,8 @@ def register_builtins(registry) -> None:
             op_name="dynamic_per_token_quant_int8",
             impl_id="default.flagos_triton",
             kind=BackendImplKind.DEFAULT,
-            fn=_bind_is_available(
-                backend.dynamic_per_token_quant_int8_triton,
-                is_avail,
-            ),
+            fn=backend.dynamic_per_token_quant_int8_triton,
+            available=is_avail,
             vendor=None,
             priority=BackendPriority.DEFAULT,
         ),
@@ -79,7 +63,8 @@ def register_builtins(registry) -> None:
             op_name="silu_and_mul",
             impl_id="default.flagos",
             kind=BackendImplKind.DEFAULT,
-            fn=_bind_is_available(backend.silu_and_mul, is_avail),
+            fn=backend.silu_and_mul,
+            available=is_avail,
             vendor=None,
             priority=BackendPriority.DEFAULT,
         ),
@@ -87,7 +72,8 @@ def register_builtins(registry) -> None:
             op_name="gelu_and_mul",
             impl_id="default.flagos",
             kind=BackendImplKind.DEFAULT,
-            fn=_bind_is_available(backend.gelu_and_mul, is_avail),
+            fn=backend.gelu_and_mul,
+            available=is_avail,
             vendor=None,
             priority=BackendPriority.DEFAULT,
         ),
@@ -96,7 +82,8 @@ def register_builtins(registry) -> None:
             op_name="rms_norm",
             impl_id="default.flagos",
             kind=BackendImplKind.DEFAULT,
-            fn=_bind_is_available(backend.rms_norm, is_avail),
+            fn=backend.rms_norm,
+            available=is_avail,
             vendor=None,
             priority=BackendPriority.DEFAULT,
         ),
@@ -105,7 +92,8 @@ def register_builtins(registry) -> None:
             op_name="rotary_embedding",
             impl_id="default.flagos",
             kind=BackendImplKind.DEFAULT,
-            fn=_bind_is_available(backend.rotary_embedding, is_avail),
+            fn=backend.rotary_embedding,
+            available=is_avail,
             vendor=None,
             priority=BackendPriority.DEFAULT,
         ),
@@ -114,7 +102,8 @@ def register_builtins(registry) -> None:
             op_name="attention_backend",
             impl_id="default.flagos",
             kind=BackendImplKind.DEFAULT,
-            fn=_bind_is_available(backend.attention_backend, is_avail),
+            fn=backend.attention_backend,
+            available=is_avail,
             vendor=None,
             priority=BackendPriority.DEFAULT,
         ),
@@ -123,7 +112,8 @@ def register_builtins(registry) -> None:
             op_name="moe_align_block_size",
             impl_id="default.flagos",
             kind=BackendImplKind.DEFAULT,
-            fn=_bind_is_available(backend.moe_align_block_size, is_avail),
+            fn=backend.moe_align_block_size,
+            available=is_avail,
             vendor=None,
             priority=BackendPriority.DEFAULT,
         ),
@@ -132,10 +122,9 @@ def register_builtins(registry) -> None:
             op_name="moe_sum",
             impl_id="default.flagos",
             kind=BackendImplKind.DEFAULT,
-            fn=_bind_is_available(backend.moe_sum, is_avail),
-            supports=lambda inp, out, **kw: (
-                not kw and callable(getattr(flaggems_vllm, "moe_sum", None))
-            ),
+            fn=backend.moe_sum,
+            available=is_avail,
+            supports=fused_moe.supports_moe_sum,
             vendor=None,
             priority=BackendPriority.DEFAULT,
         ),
@@ -144,12 +133,9 @@ def register_builtins(registry) -> None:
             op_name="topk_softmax",
             impl_id="default.flagos",
             kind=BackendImplKind.DEFAULT,
-            fn=_bind_is_available(backend.topk_softmax, is_avail),
-            supports=lambda weights, ids, rows, logits, renormalize=False, **kw: (
-                not kw and weights.shape[1] <= 32 and logits.shape[1] <= 1024
-                and logits.is_contiguous()
-                and callable(getattr(flaggems_vllm, "topk_softmax", None))
-            ),
+            fn=backend.topk_softmax,
+            available=is_avail,
+            supports=fused_moe.supports_topk_softmax,
             vendor=None,
             priority=BackendPriority.DEFAULT,
         ),
@@ -158,7 +144,8 @@ def register_builtins(registry) -> None:
             op_name="invoke_fused_moe_triton_kernel",
             impl_id="default.flagos",
             kind=BackendImplKind.DEFAULT,
-            fn=_bind_is_available(backend.invoke_fused_moe_triton_kernel, is_avail),
+            fn=backend.invoke_fused_moe_triton_kernel,
+            available=is_avail,
             vendor=None,
             priority=BackendPriority.DEFAULT,
         ),
@@ -167,7 +154,8 @@ def register_builtins(registry) -> None:
             op_name="grouped_topk",
             impl_id="default.flagos",
             kind=BackendImplKind.DEFAULT,
-            fn=_bind_is_available(backend.grouped_topk, is_avail),
+            fn=backend.grouped_topk,
+            available=is_avail,
             vendor=None,
             priority=BackendPriority.DEFAULT,
         ),
@@ -175,11 +163,51 @@ def register_builtins(registry) -> None:
             op_name="w8a8_moe_experts",
             impl_id="default.flagos",
             kind=BackendImplKind.DEFAULT,
-            fn=_bind_is_available(w8a8_moe_experts, is_avail),
+            fn=w8a8_moe_experts,
+            available=is_avail,
             vendor=None,
             priority=BackendPriority.DEFAULT,
         ),
     ]
+
+    impls.extend(
+        OpImpl(
+            op,
+            impl_id,
+            BackendImplKind.DEFAULT,
+            fn,
+            priority=BackendPriority.DEFAULT,
+            supports=supports,
+            available=is_avail,
+        )
+        for op, impl_id, fn, supports in (
+            (
+                "fl_gdn_chunk_gated_delta_rule",
+                "flagos.gdn",
+                gdn.chunk,
+                gdn.supports_chunk,
+            ),
+            ("fl_gdn_causal_conv1d_fn", "flagos.gdn", gdn.conv, gdn.supports_conv),
+            (
+                "fl_gdn_causal_conv1d_update",
+                "flagos.gdn",
+                gdn.update,
+                gdn.supports_update,
+            ),
+            ("fl_ihc_grouped_norm", "flagos.ihc", ihc.norm, ihc.supports_norm),
+            ("fl_ihc_gate_mix", "flagos.ihc", ihc.mix, ihc.supports_mix),
+            ("fl_ihc_combine", "flagos.ihc", ihc.combine, ihc.supports_combine),
+            (
+                "fl_ihc_combine_norm",
+                "flagos.ihc",
+                ihc.combine_norm,
+                ihc.supports_combine_norm,
+            ),
+            ("fl_ple_gate", "flagos.ple", ple.gate, ple.supports_gate),
+            ("fl_qsa_prepare", "flagos.qsa", qsa.prepare, qsa.supports_prepare),
+            ("fl_qsa_store_cache_rows", "flagos.qsa", qsa.store, qsa.supports_store),
+        )
+    )
 
     filtered = [impl for impl in impls if use_flaggems_op(impl.op_name)]
     registry.register_many(filtered)

@@ -6,9 +6,10 @@ Core type definitions for the dispatch mechanism.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Callable, Optional, Set
+from typing import Any
 
 
 class BackendImplKind(str, Enum):
@@ -60,12 +61,13 @@ class OpImpl:
     impl_id: str
     kind: BackendImplKind
     fn: Callable[..., Any]
-    vendor: Optional[str] = None
+    vendor: str | None = None
     priority: int = 0
-    supported_dtypes: Optional[Set[str]] = None
-    min_arch: Optional[str] = None
+    supported_dtypes: set[str] | None = None
+    min_arch: str | None = None
     # Runtime eligibility for call_once. Never cache the result across batches.
     supports: Callable[..., bool] | None = None
+    available: Callable[[], bool] | None = None
 
     def __post_init__(self):
         if self.kind == BackendImplKind.VENDOR and not self.vendor:
@@ -77,9 +79,11 @@ class OpImpl:
         """
         Check if this implementation is available.
 
-        Looks for a _is_available attribute on the function.
+        Older backends may attach the checker directly to their function.
         """
-        avail_fn = getattr(self.fn, "_is_available", None)
+        avail_fn = self.available
+        if avail_fn is None:
+            avail_fn = getattr(self.fn, "_is_available", None)
         if callable(avail_fn):
             try:
                 return bool(avail_fn())

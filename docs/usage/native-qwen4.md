@@ -103,6 +103,13 @@ state write. A kernel error propagates without a second launch.
 arguments as well to preview the input-specific choice. Dispatch logs record
 the selected implementation when it changes.
 
+Each backend registers its own functions and input checks. CUDA and
+reference share vLLM calls in `dispatch/backends/upstream.py`. FlagGems
+adapters use the public `flaggems_vllm` exports, including device-specific
+overrides. The iHC and PLE eligibility checks are internal. QSA preparation
+uses the uncached kernel because the public launcher retains step tensors.
+If that kernel is absent, OpManager excludes it before dispatch.
+
 Interleaved GDN projections can produce gate tensors with a strided head
 axis. FL makes them contiguous only when needed by the kernel layout.
 For mixed batches, the Triton prefill result is copied into the caller's

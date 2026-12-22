@@ -145,7 +145,6 @@ def main():
         params = SamplingParams(temperature=0, max_tokens=3, ignore_eos=True)
         import flag_gems
         import flaggems_vllm as gems
-        from flaggems_vllm.ops.qwen4 import hyperconnection as hc
 
         from vllm.distributed import get_tp_group
 
@@ -173,7 +172,7 @@ def main():
                 )
             }
             gate = stack.enter_context(
-                patch.object(hc, "qwen4_hc_gate_reduce", wraps=hc.qwen4_hc_gate_reduce)
+                patch.object(gems, "qwen4_hc_gate_reduce", wraps=gems.qwen4_hc_gate_reduce)
             )
             if tp > 1:
                 cx = get_tp_group().device_communicator.pyflagcx_comm
