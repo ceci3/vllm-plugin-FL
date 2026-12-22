@@ -37,6 +37,27 @@ class TestLayerBinding(unittest.TestCase):
             register_components()
             self.assertIs(op_registry_oot["RoutedExperts"], device_impl)
 
+    def test_legacy_component_policy(self):
+        from vllm_fl.dispatch.policy import SelectionPolicy
+
+        old = ["impl:flagos.qwen4", "vendor"]
+        policy = SelectionPolicy.from_dict(
+            per_op_order={
+                "fl_qwen4_qsa_prepare": old,
+                "fl_qwen4_hc_gate_mix": old,
+                "fl_qwen4_ple_gate": old,
+                "fl_ple_gate": ["reference"],
+            }
+        )
+        self.assertEqual(
+            policy.per_op_order_dict,
+            {
+                "fl_qsa_prepare": ["impl:flagos.qsa", "vendor"],
+                "fl_ihc_gate_mix": ["impl:flagos.ihc", "vendor"],
+                "fl_ple_gate": ["reference"],
+            },
+        )
+
     def test_legacy_gdn_policy(self):
         from vllm_fl.dispatch.policy import SelectionPolicy
 
@@ -63,8 +84,10 @@ class TestLayerBinding(unittest.TestCase):
 
         from vllm_fl.components import register_components
         from vllm_fl.components.gdn import GDNFL, ChunkGatedDeltaRuleFL
+        from vllm_fl.components.ihc import GatedResidual
         from vllm_fl.components.moe import RoutedExpertsFL, SoftmaxRouterFL
-        from vllm_fl.models.qwen4_exp.qsa import QSAFL
+        from vllm_fl.components.ple import PLELayerFL
+        from vllm_fl.components.qsa import QSAFL
 
         self.enterContext(patch.dict(op_registry_oot))
         register_components()
@@ -75,6 +98,8 @@ class TestLayerBinding(unittest.TestCase):
             sparse = FACTORY.build(self.spec())
             linear = FACTORY.build(self.spec(1, "linear_attention"))
         self.assertIs(sparse["qsa"], QSAFL)
+        self.assertIs(sparse["ihc"], GatedResidual)
+        self.assertIs(sparse["ple"], PLELayerFL)
         self.assertIs(linear["gdn"], QwenGatedDeltaNetAttention)
         self.assertIs(op_registry_oot["QwenGatedDeltaNetAttention"], GDNFL)
         self.assertIs(op_registry_oot["ChunkGatedDeltaRule"], ChunkGatedDeltaRuleFL)

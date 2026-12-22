@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""Keep upstream attention, projections and caches. Only adapt the indexer."""
+"""Shared QSA using vLLM’s sparse attention owner and registered caches."""
 
 import torch
 from torch import nn
@@ -24,10 +24,10 @@ from . import ops
 class QSAFL(Qwen4ExpQSAAttention):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.indexer = _Indexer(self.indexer)
+        self.indexer = QSAIndexerFL(self.indexer)
 
 
-class _Indexer(QSAIndexer):
+class QSAIndexerFL(QSAIndexer):
     def __init__(self, source: QSAIndexer):
         # Reuse registered cache layers and preserve checkpoint names. The
         # owner may already have merged index_qk_proj into its QKV projection.

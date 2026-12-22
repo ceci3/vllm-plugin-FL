@@ -21,6 +21,19 @@ from vllm_fl.utils import get_op_config
 logger = logging.getLogger(__name__)
 
 
+_LEGACY_COMPONENT_OPS = {
+    "causal_conv1d_fn": "fl_gdn_causal_conv1d_fn",
+    "causal_conv1d_update": "fl_gdn_causal_conv1d_update",
+    "chunk_gated_delta_rule": "fl_gdn_chunk_gated_delta_rule",
+    "grouped_norm": "fl_ihc_grouped_norm",
+    "hc_gate_mix": "fl_ihc_gate_mix",
+    "hc_combine": "fl_ihc_combine",
+    "hc_combine_norm": "fl_ihc_combine_norm",
+    "ple_gate": "fl_ple_gate",
+    "qsa_prepare": "fl_qsa_prepare",
+    "qsa_store_cache_rows": "fl_qsa_store_cache_rows",
+}
+
 # Valid preference values for VLLM_FL_PREFER
 PREFER_DEFAULT = "flagos"
 PREFER_VENDOR = "vendor"
@@ -70,22 +83,16 @@ class SelectionPolicy:
         """Create a SelectionPolicy from dictionary-like arguments."""
         per_op_tuple = tuple()
         if per_op_order:
-            # Keep policies from the original model-specific GDN prototype.
+            # Normalize legacy configuration only. Never register duplicate kernels.
             orders = dict(per_op_order)
-            for op in (
-                "causal_conv1d_fn",
-                "causal_conv1d_update",
-                "chunk_gated_delta_rule",
-            ):
-                old = orders.pop("fl_qwen4_" + op, None)
+            for suffix, canonical in _LEGACY_COMPONENT_OPS.items():
+                old = orders.pop("fl_qwen4_" + suffix, None)
                 if old is not None:
-                    orders.setdefault(
-                        "fl_gdn_" + op,
-                        [
-                            "impl:flagos.gdn" if token == "impl:flagos.qwen4" else token
-                            for token in old
-                        ],
-                    )
+                    family = canonical.split("_")[1]
+                    orders.setdefault(canonical, [
+                        f"impl:flagos.{family}" if token == "impl:flagos.qwen4" else token
+                        for token in old
+                    ])
             per_op_tuple = tuple((k, tuple(v)) for k, v in sorted(orders.items()))
 
         return cls(

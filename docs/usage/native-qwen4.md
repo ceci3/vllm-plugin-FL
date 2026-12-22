@@ -68,7 +68,7 @@ actual FlagCX all-reduce calls. Each of two prompts generates three tokens.
 This checks execution and token bounds only. It does not measure accuracy
 on a checkpoint, MTP decoding or performance.
 
-## QSA, GDN and MoE dispatch
+## Shared component dispatch
 
 FL workers call `register_components()` before model construction. vLLM
 resolves `QwenGatedDeltaNetAttention`, `FusedTopKRouter` and `RoutedExperts`
@@ -85,8 +85,14 @@ The QSA indexer is a plain PyTorch module with no matching registration
 hook. FL keeps the upstream attention owner and adapts the indexer locally.
 A platform can still supply a QSA class for a different cache layout.
 
-GDN and MoE use `components/ops.py`. QSA, iHC and PLE use
-`models/qwen4_exp/ops.py` and share the same dispatch function.
+All five component families use `vllm_fl/components/ops.py`. Models with
+compatible tensor and cache layouts can import `QSAFL`, `GatedResidual` and
+`PLELayerFL` from `vllm_fl.components.qsa`, `.ihc` and `.ple` respectively.
+They inherit the upstream classes provided in vLLM's Qwen4Exp package.
+The model chooses the layers, creates their configuration and owns the
+shared QSA index buffer and PLE token history. No global registration of
+these three layer classes is needed.
+
 `OpManager.call_once` caches the policy order and checks provider support
 against the current inputs before every launch. Missing optional kernels,
 unsupported layouts, padding masks and expert maps can change the selection.
@@ -114,8 +120,8 @@ QSA sparse attention, decode recurrence and expert GEMMs remain upstream.
 
 | OpManager key | FlagGems path | Upstream path |
 | --- | --- | --- |
-| `fl_qwen4_qsa_prepare` | Fused BF16 preparation without caching step tensors | FP8 main cache |
-| `fl_qwen4_qsa_store_cache_rows` | Standalone BF16 indexer writes | Other cache types |
+| `fl_qsa_prepare` | Fused BF16 preparation without caching step tensors | FP8 main cache |
+| `fl_qsa_store_cache_rows` | Standalone BF16 indexer writes | Other cache types |
 | `fl_gdn_chunk_gated_delta_rule` | Packed BF16, matching head counts and 128-wide heads | Other FLA inputs |
 | `fl_gdn_causal_conv1d_fn` | Standalone BF16 prefill | Existing fused prefill |
 | `fl_gdn_causal_conv1d_update` | BF16 single-step updates | Speculation, explicit output buffers |
@@ -123,14 +129,16 @@ QSA sparse attention, decode recurrence and expert GEMMs remain upstream.
 | `moe_sum` | Ordinary Triton expert reduction | Expert maps |
 
 The same preference applies to the five iHC and PLE keys
-(`fl_qwen4_grouped_norm`, `fl_qwen4_hc_gate_mix`, `fl_qwen4_hc_combine`,
-`fl_qwen4_hc_combine_norm`, `fl_qwen4_ple_gate`). Use `op_backends` or
+(`fl_ihc_grouped_norm`, `fl_ihc_gate_mix`, `fl_ihc_combine`,
+`fl_ihc_combine_norm`, `fl_ple_gate`). Use `op_backends` or
 `VLLM_FL_PER_OP` to override individual keys, for example
 `VLLM_FL_PER_OP='moe_sum=vendor|flagos'`.
 
-The three former `fl_qwen4_` GDN policy keys are accepted as aliases.
-Explicit `fl_gdn_` keys take precedence and apply across models. The
-FlagGems provider ID for GDN is `flagos.gdn`.
+Legacy `fl_qwen4_` policy keys are translated on input only. New keys take
+precedence and apply across models. The component provider IDs are
+`flagos.gdn`, `flagos.qsa`, `flagos.ihc` and `flagos.ple`. For example,
+`VLLM_FL_PER_OP='fl_qsa_prepare=vendor|flagos'` prefers native QSA preparation
+while keeping other operators on their configured providers.
 
 The Qwen4Exp smoke test checks that the original five vLLM function objects survive
 model construction and generation. The unfused case uses width-three

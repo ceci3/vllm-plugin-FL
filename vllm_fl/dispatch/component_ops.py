@@ -36,9 +36,14 @@ def _flagos(module, symbol, check, adapt=None):
 
 
 def providers():
-    from . import gdn, qwen4
+    from . import gdn, ihc, ple, qsa
 
-    for group, impl_id in ((gdn, "flagos.gdn"), (qwen4, "flagos.qwen4")):
+    for group, impl_id in (
+        (gdn, "flagos.gdn"),
+        (ihc, "flagos.ihc"),
+        (ple, "flagos.ple"),
+        (qsa, "flagos.qsa"),
+    ):
         for op, native, optimized in group.providers():
             yield op, native, optimized, impl_id
 

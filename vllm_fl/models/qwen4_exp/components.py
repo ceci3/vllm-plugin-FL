@@ -25,7 +25,7 @@ def _qsa():
     override = getattr(type(current_platform), "qwen4_qsa_cls", None)
     if override:
         return resolve_obj_by_qualname(override)
-    from .qsa import QSAFL
+    from vllm_fl.components.qsa import QSAFL
 
     return QSAFL
 
@@ -43,15 +43,15 @@ def _mega_moe():
 
 
 def _ihc():
-    from .hyperconnection import GatedResidual
+    from vllm_fl.components.ihc import GatedResidual
 
     return GatedResidual
 
 
 def _ple():
-    from .ple_layer import Qwen4ExpPLELayer
+    from vllm_fl.components.ple import PLELayerFL
 
-    return Qwen4ExpPLELayer
+    return PLELayerFL
 
 
 FACTORY = ComponentFactory(

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-# Adapted from vLLM v0.32.0 for FL operator dispatch.
-"""GPU-resident Qwen4Exp position-learning enhancement layers."""
+"""Shared PLE with upstream embeddings, projection, and short convolution."""
 
 from copy import copy
 
@@ -10,7 +9,6 @@ import torch
 from vllm.config import VllmConfig
 from vllm.models.common.ops.sequence_parallel import sp_all_gather, sp_shard
 from vllm.models.qwen4_exp.nvidia import ple_layer as upstream
-from vllm.models.qwen4_exp.nvidia.ple_layer import Qwen4ExpPLEGroupedNorm
 from vllm.platforms import current_platform
 from vllm.v1.attention.backend import CommonAttentionMetadata
 from vllm.v1.attention.backends.short_conv_attn import (
@@ -20,7 +18,7 @@ from vllm.v1.attention.backends.short_conv_attn import (
 )
 from vllm.v1.kv_cache_interface import MambaSpec
 
-from .ops import ple_gate
+from . import ops
 
 
 class _AlignedPleMetadataBuilder(PleShortConvAttentionMetadataBuilder):
@@ -82,7 +80,7 @@ class _AlignedPleBackend(PleShortConvAttentionBackend):
         return _AlignedPleMetadataBuilder
 
 
-class Qwen4ExpPLELayer(upstream.Qwen4ExpPLELayer):
+class PLELayerFL(upstream.Qwen4ExpPLELayer):
     def get_attn_backend(self) -> type[PleShortConvAttentionBackend]:
         if getattr(type(current_platform), "requires_aligned_ple", False):
             return _AlignedPleBackend
@@ -115,7 +113,7 @@ class Qwen4ExpPLELayer(upstream.Qwen4ExpPLELayer):
         embeddings = self._dequantize_embeddings(embeddings, hidden_states.dtype)
         kv, _ = self.kv_proj(embeddings)
         key, value = kv.split(self.kv_proj.output_sizes, dim=-1)
-        gated_output, conv_input = ple_gate(
+        gated_output, conv_input = ops.ple_gate(
             key,
             value,
             hidden_states,
@@ -137,7 +135,4 @@ class Qwen4ExpPLELayer(upstream.Qwen4ExpPLELayer):
         return gated_output
 
 
-__all__ = [
-    "Qwen4ExpPLEGroupedNorm",
-    "Qwen4ExpPLELayer",
-]
+__all__ = ["PLELayerFL"]

@@ -10,6 +10,37 @@ import torch
 
 @unittest.skipUnless(torch.cuda.is_available() and torch.version.cuda, "requires CUDA")
 class TestComponentOps(unittest.TestCase):
+    def test_shared_ple_gate(self):
+        from vllm_fl.components import ops
+        from vllm_fl.dispatch import get_default_manager, with_preference
+
+        # No model config or model construction is needed for either provider.
+        generator = torch.Generator(device="cuda").manual_seed(17)
+
+        def rand(*shape):
+            return torch.randn(
+                *shape, generator=generator, device="cuda", dtype=torch.bfloat16
+            )
+
+        args = (
+            rand(8, 2048),
+            rand(8, 512),
+            rand(8, 2048),
+            rand(2048),
+            rand(2048),
+            rand(2048),
+            1e-6,
+        )
+        manager = get_default_manager()
+        with with_preference("vendor"):
+            expected = ops.ple_gate(*args)
+            self.assertEqual(manager._called_ops["fl_ple_gate"], "vendor.cuda")
+        with with_preference("flagos"):
+            actual = ops.ple_gate(*args)
+            self.assertEqual(manager._called_ops["fl_ple_gate"], "flagos.ple")
+        for output, reference in zip(actual, expected, strict=True):
+            torch.testing.assert_close(output, reference, atol=0.016, rtol=0.016)
+
     def test_chunk_output_and_recurrent_state(self):
         from vllm.third_party.flash_linear_attention.ops import chunk_gated_delta_rule
 
@@ -154,22 +185,22 @@ class TestComponentOps(unittest.TestCase):
                 )
 
     def test_per_op_order_and_input_constraints(self):
+        from vllm_fl.components.ops import store_cache_rows
         from vllm_fl.dispatch import (
             SelectionPolicy,
             get_default_manager,
             policy_context,
         )
-        from vllm_fl.models.qwen4_exp.ops import store_cache_rows
 
         policy = SelectionPolicy.from_dict(
             prefer="vendor",
-            per_op_order={"fl_qwen4_qsa_store_cache_rows": ["flagos"]},
+            per_op_order={"fl_qsa_store_cache_rows": ["flagos"]},
         )
         manager = get_default_manager()
         with policy_context(policy):
             self.assertEqual(
-                manager.get_selected_impl_id("fl_qwen4_qsa_store_cache_rows"),
-                "flagos.qwen4",
+                manager.get_selected_impl_id("fl_qsa_store_cache_rows"),
+                "flagos.qsa",
             )
             self.assertEqual(manager.get_selected_impl_id("moe_sum"), "vendor.cuda")
             # A policy that excludes native providers must not write an
@@ -182,17 +213,17 @@ class TestComponentOps(unittest.TestCase):
     def test_missing_kernel_is_filtered_before_launch(self):
         import flaggems_vllm
 
+        from vllm_fl.components.ops import store_cache_rows
         from vllm_fl.dispatch import (
             SelectionPolicy,
             get_default_manager,
             policy_context,
         )
-        from vllm_fl.models.qwen4_exp.ops import store_cache_rows
 
         cache = torch.zeros(1, 4, 1, 128, device="cuda", dtype=torch.bfloat16)
         slots = torch.tensor([0], device="cuda")
         rows = torch.ones(1, 128, device="cuda", dtype=cache.dtype)
-        name = "fl_qwen4_qsa_store_cache_rows"
+        name = "fl_qsa_store_cache_rows"
         manager = get_default_manager()
         with patch.object(flaggems_vllm, "qsa_store_cache_rows", None):
             with policy_context(SelectionPolicy.from_dict(prefer="flagos")):
@@ -220,7 +251,7 @@ class TestComponentOps(unittest.TestCase):
         from vllm.model_executor.layers.mamba.ops import causal_conv1d as conv
 
         from vllm_fl.components import ops as b
-        from vllm_fl.models.qwen4_exp.ops import qsa_prepare
+        from vllm_fl.components.ops import qsa_prepare
 
         prep = import_module("vllm.models.qwen4_exp.nvidia.ops.qsa_prepare")
 
@@ -242,8 +273,8 @@ class TestComponentOps(unittest.TestCase):
                 original.assert_called_once()
 
     def test_qsa_cache_rows_and_policy(self):
+        from vllm_fl.components.ops import store_cache_rows
         from vllm_fl.dispatch import get_default_manager, with_preference
-        from vllm_fl.models.qwen4_exp.ops import store_cache_rows
 
         manager = get_default_manager()
         cache = torch.zeros(3, 4, 1, 128, device="cuda", dtype=torch.bfloat16)
@@ -252,20 +283,20 @@ class TestComponentOps(unittest.TestCase):
         expected = cache.clone()
         expected[1, 3, 0] = rows[0]
         expected[1, 0, 0] = rows[2]
-        for policy, provider in (("flagos", "flagos.qwen4"), ("vendor", "vendor.cuda")):
+        for policy in ("flagos", "vendor"):
             with with_preference(policy):
-                for op in (
-                    "grouped_norm",
-                    "hc_gate_mix",
-                    "hc_combine",
-                    "hc_combine_norm",
-                    "ple_gate",
-                    "qsa_prepare",
-                    "qsa_store_cache_rows",
+                for family, names in (
+                    ("ihc", ("grouped_norm", "gate_mix", "combine", "combine_norm")),
+                    ("ple", ("gate",)),
+                    ("qsa", ("prepare", "store_cache_rows")),
                 ):
-                    self.assertEqual(
-                        manager.get_selected_impl_id("fl_qwen4_" + op), provider
+                    provider = (
+                        f"flagos.{family}" if policy == "flagos" else "vendor.cuda"
                     )
+                    for op in names:
+                        self.assertEqual(
+                            manager.get_selected_impl_id(f"fl_{family}_{op}"), provider
+                        )
                 actual = cache.clone()
                 store_cache_rows(actual, slots, rows)
                 torch.testing.assert_close(actual, expected, atol=0, rtol=0)

@@ -14,7 +14,9 @@ def check_model(model):
     from vllm.platforms.cuda import CudaPlatform
 
     from vllm_fl.components.gdn import GDNFL, ChunkGatedDeltaRuleFL
+    from vllm_fl.components.ihc import GatedResidual
     from vllm_fl.components.moe import RoutedExpertsFL, SoftmaxRouterFL
+    from vllm_fl.components.qsa import QSAFL
     from vllm_fl.dispatch.config.utils import get_platform_name
     from vllm_fl.platform import PlatformFL
 
@@ -36,6 +38,8 @@ def check_model(model):
     router = backbone.layers[0].mlp.experts.router
     assert isinstance(router, SoftmaxRouterFL)
     for layer in backbone.layers[1:]:
+        assert isinstance(layer.self_attn, QSAFL)
+        assert isinstance(layer.attn_hyper_connection, GatedResidual)
         assert layer.self_attn.topk_indices_buffer is buffer
     return type(model).__module__
 
@@ -127,7 +131,8 @@ def main():
             max_model_len=128,
             max_num_seqs=2,
             max_num_batched_tokens=5 if unfused else 128,
-            gpu_memory_utilization=0.15,
+            gpu_memory_utilization=0.025,
+            kv_cache_memory_bytes=134217728,
             disable_log_stats=True,
         )
         model_type = llm.apply_model(check_model)
@@ -150,8 +155,8 @@ def main():
         manager = get_default_manager()
         if not args.native:
             assert flag_gems.all_registered_ops()
-        provider = "vendor.cuda" if args.native else "flagos.qwen4"
-        assert manager.get_selected_impl_id("fl_qwen4_hc_gate_mix") == provider
+        provider = "vendor.cuda" if args.native else "flagos.ihc"
+        assert manager.get_selected_impl_id("fl_ihc_gate_mix") == provider
         with ExitStack() as stack:
             kernels = {
                 name: stack.enter_context(
@@ -194,7 +199,7 @@ def main():
                 if op == "chunk_gated_delta_rule_fwd":
                     op = "chunk_gated_delta_rule"
                 if op not in ("moe_sum", "topk_softmax"):
-                    op = ("fl_qwen4_" if op.startswith("qsa_") else "fl_gdn_") + op
+                    op = ("fl_" if op.startswith("qsa_") else "fl_gdn_") + op
                 assert op in manager._called_ops, op
                 if args.native:
                     assert manager._called_ops[op] == "vendor.cuda", op
@@ -213,7 +218,7 @@ def main():
         for output in outputs:
             ids = output.outputs[0].token_ids
             assert len(ids) == 3 and all(0 <= i < config.vocab_size for i in ids)
-        print("HC provider", manager.get_selected_impl_id("fl_qwen4_hc_gate_mix"))
+        print("HC provider", manager.get_selected_impl_id("fl_ihc_gate_mix"))
         print("FL Qwen4Exp prefill + decode OK", model_type)
 
 

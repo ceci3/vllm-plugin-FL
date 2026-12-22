@@ -53,12 +53,24 @@ from vllm.platforms import current_platform
 from vllm.tokenizers.registry import cached_tokenizer_from_config
 
 from .components import FACTORY
-from .hyperconnection import GatedResidual, HyperConnectionConfig
 from .multimodal import validate_video_fps, validate_video_pruning
 from .quantization import configure_bf16_weights
 from .resources import allocate_qsa_buffer, validate_qsa_buffer
 from .spec import layer_spec
+from vllm_fl.components.ihc import GatedResidual, HyperConnectionConfig
 from vllm_fl.resources import SharedBuffer
+
+
+def make_ihc_config(config: Qwen4ExpTextConfig) -> HyperConnectionConfig:
+    """Map checkpoint fields once for decoder layers and the main and MTP mixers."""
+    return HyperConnectionConfig(
+        hc_count=config.hc_count,
+        hidden_size=config.hidden_size,
+        params_dtype=torch.bfloat16,
+        hc_lowrank=config.hc_lowrank,
+        rms_norm_eps=config.rms_norm_eps,
+        hc_per_branch_norm=True,
+    )
 
 
 class Qwen4ExpDecoderLayer(upstream.Qwen4ExpDecoderLayer):
@@ -142,14 +154,7 @@ class Qwen4ExpDecoderLayer(upstream.Qwen4ExpDecoderLayer):
                 reduce_results=reduce_results,
             )
 
-        hc_config = HyperConnectionConfig(
-            hc_count=config.hc_count,
-            hidden_size=config.hidden_size,
-            params_dtype=torch.bfloat16,
-            hc_lowrank=config.hc_lowrank,
-            rms_norm_eps=config.rms_norm_eps,
-            hc_per_branch_norm=True,
-        )
+        hc_config = make_ihc_config(config)
         self.attn_hyper_connection = bound[spec.hc](
             hc_config,
             prefix=maybe_prefix(prefix, "attn_hyper_connection"),
@@ -217,14 +222,7 @@ class Qwen4ExpModel(upstream.Qwen4ExpModel):
 
         self.hyper_connection_mixer: GatedResidual | None
         if get_pp_group().is_last_rank:
-            hc_config = HyperConnectionConfig(
-                hc_count=config.hc_count,
-                hidden_size=config.hidden_size,
-                params_dtype=torch.bfloat16,
-                hc_lowrank=config.hc_lowrank,
-                rms_norm_eps=config.rms_norm_eps,
-                hc_per_branch_norm=True,
-            )
+            hc_config = make_ihc_config(config)
             self.hyper_connection_mixer = GatedResidual(
                 hc_config,
                 use_combine=False,

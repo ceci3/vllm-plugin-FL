@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-# Adapted from vLLM v0.32.0 for FL operator dispatch.
-"""FlagGems-vllm operators for Qwen4Exp HyperConnection."""
+"""Gated residual connections for models using the vLLM iHC layout."""
 
 import torch
 
@@ -11,12 +10,7 @@ from vllm.models.qwen4_exp.common.hyperconnection import (
 )
 from vllm.models.qwen4_exp.nvidia import hyperconnection as upstream
 
-from .ops import (
-    grouped_gemma_rmsnorm,
-    hc_combine,
-    hc_combine_norm,
-    hc_gate_mix,
-)
+from . import ops
 
 
 class GatedResidual(upstream.GatedResidual):
@@ -25,12 +19,12 @@ class GatedResidual(upstream.GatedResidual):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         lora, injection = self._down_and_inject(normalized)
         gate = self.input_mix_weight_up(lora)
-        return hidden_states, hc_gate_mix(normalized, gate, self.hc_count), injection
+        return hidden_states, ops.hc_gate_mix(normalized, gate, self.hc_count), injection
 
     def mix(
         self, hidden_states: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-        xn = grouped_gemma_rmsnorm(
+        xn = ops.grouped_gemma_rmsnorm(
             hidden_states,
             self.hc_norm.weight,
             self.config.rms_norm_eps,
@@ -52,7 +46,7 @@ class GatedResidual(upstream.GatedResidual):
         module's input RMSNorm. A missing injection applies the block output
         to every stream with unit weight.
         """
-        hidden_states, xn = hc_combine_norm(
+        hidden_states, xn = ops.hc_combine_norm(
             hidden_states,
             prev_block_output,
             prev_injection,
@@ -69,7 +63,7 @@ class GatedResidual(upstream.GatedResidual):
         block_output: torch.Tensor,
         injection: torch.Tensor | None,
     ) -> torch.Tensor:
-        return hc_combine(hidden_states, block_output, injection, self.hc_count)
+        return ops.hc_combine(hidden_states, block_output, injection, self.hc_count)
 
 
 __all__ = [

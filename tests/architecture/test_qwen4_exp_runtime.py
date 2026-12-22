@@ -48,21 +48,21 @@ class TestOpSelection(unittest.TestCase):
         from vllm_fl.dispatch import OpManager, component_ops, with_preference
 
         manager = OpManager()
-        name = "fl_qwen4_hc_gate_mix"
+        name = "fl_ihc_gate_mix"
         with (
             patch("vllm_fl.dispatch.builtin_ops.register_builtins", component_ops.register_builtins),
             patch.object(component_ops, "find_spec", return_value=object()),
             with_preference("flagos"),
         ):
-            self.assertEqual(manager.get_selected_impl_id(name), "flagos.qwen4")
+            self.assertEqual(manager.get_selected_impl_id(name), "flagos.ihc")
             with with_preference("reference"):
                 self.assertEqual(manager.get_selected_impl_id(name), "upstream.vllm")
-            self.assertEqual(manager.get_selected_impl_id(name), "flagos.qwen4")
+            self.assertEqual(manager.get_selected_impl_id(name), "flagos.ihc")
 
 
 class TestFakeKernels(unittest.TestCase):
     def test_meta_shapes(self):
-        from vllm_fl.models.qwen4_exp import ops
+        from vllm_fl.components import ops
 
         x = torch.empty((3, 256), device="meta", dtype=torch.bfloat16)
         weights = x[0]
@@ -85,7 +85,7 @@ class TestFakeKernels(unittest.TestCase):
 @unittest.skipUnless(torch.cuda.is_available(), "requires CUDA")
 class TestQwen4ExpCUDA(unittest.TestCase):
     def test_ihc_combine(self):
-        from vllm_fl.models.qwen4_exp.ops import hc_combine
+        from vllm_fl.components.ops import hc_combine
 
         groups, width = 4, 1024
         generator = torch.Generator(device="cuda").manual_seed(17)

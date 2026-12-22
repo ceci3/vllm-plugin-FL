@@ -14,7 +14,6 @@ The MTP draft model reuses the Qwen4Exp backbone (PLE/HC/MoE) but:
     multi stream [T, hc_count*H] (fed to the next draft step).
 """
 
-import torch
 from torch import nn
 from transformers import Qwen4ExpTextConfig
 
@@ -38,14 +37,15 @@ from vllm.models.qwen4_exp.nvidia.low_latency_gemm import (
     enable_qwen4_exp_low_latency_gemm,
 )
 
-from .hyperconnection import GatedResidual, HyperConnectionConfig
 from .model import (
     Qwen4ExpDecoderLayer,
     Qwen4ExpSparseMoeBlock,
     is_hc_sequence_parallel_enabled,
+    make_ihc_config,
 )
 from .quantization import configure_bf16_weights
 from .resources import allocate_qsa_buffer
+from vllm_fl.components.ihc import GatedResidual
 
 
 class Qwen4ExpMultiTokenPredictor(upstream.Qwen4ExpMultiTokenPredictor):
@@ -126,14 +126,7 @@ class Qwen4ExpMultiTokenPredictor(upstream.Qwen4ExpMultiTokenPredictor):
             self.hidden_size * self.hc_count, eps=config.rms_norm_eps
         )
         # HC final mixer collapses the multi stream into [T, H] for the LM head.
-        hc_config = HyperConnectionConfig(
-            hc_count=config.hc_count,
-            hidden_size=config.hidden_size,
-            params_dtype=torch.bfloat16,
-            hc_lowrank=config.hc_lowrank,
-            rms_norm_eps=config.rms_norm_eps,
-            hc_per_branch_norm=True,
-        )
+        hc_config = make_ihc_config(config)
         self.hyper_connection_mixer = GatedResidual(
             hc_config,
             use_combine=False,
